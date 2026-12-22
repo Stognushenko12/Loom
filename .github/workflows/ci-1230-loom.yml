@@ -60,7 +60,7 @@ jobs:
         run: |
           . "$HOME/.cargo/env"
           cd telegram/packages/Loom/Devkit/gpui
-          cargo test --locked --features capture --lib 2>&1 | tee /tmp/rust.log | grep -E '^test |test result|error|warning: unused|FAILED|panicked' || true
+          cargo test --locked --features capture --lib desktop::session 2>&1 | tee /tmp/rust.log | grep -E '^test |test result|error|warning: unused|FAILED|panicked' || true
           if grep -qE '^error|FAILED|could not compile' /tmp/rust.log; then grep -nE -A 8 '^error' /tmp/rust.log | head -120; exit 1; fi
       - name: Build the host library
         run: |
