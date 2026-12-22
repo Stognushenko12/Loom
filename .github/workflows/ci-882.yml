@@ -1,0 +1,60 @@
+name: CI 882 follow-up
+on:
+  push:
+    branches: [ci-882]
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Compile Loom GPUI crate
+        run: |
+          git clone -q --depth 1 --branch check-882-followup https://github.com/Stognushenko12/Loom.git repo
+          cd repo/Devkit/gpui
+          rustup toolchain install 1.100.0 --profile minimal
+          cargo test --locked --lib -- --nocapture --test-threads=1
+  mac:
+    needs: linux
+    runs-on: macos-26-intel
+    timeout-minutes: 40
+    steps:
+      - name: Test GPUI capture suite
+        run: |
+          git clone -q --depth 1 --branch check-882-followup https://github.com/Stognushenko12/Loom.git repo
+          cd repo/Devkit/gpui
+          rustup toolchain install 1.100.0 --profile minimal
+          xcrun -f metal || xcodebuild -downloadComponent MetalToolchain
+          set +e
+          cargo test --locked --features capture -- --nocapture --test-threads=1 > /tmp/ci882.log 2>&1
+          status=$?
+          set -e
+          tail -n 160 /tmp/ci882.log
+          if [ "$status" -ne 0 ]; then
+            python3 - <<'PY'
+          from pathlib import Path
+          text = Path("/tmp/ci882.log").read_text(errors="replace")
+          keys = ("error", "FAILED", "panicked", "assertion", "failures:", "could not compile", "failed", "over2")
+          lines = [ln.strip() for ln in text.splitlines() if any(k.lower() in ln.lower() for k in keys)]
+          if not lines:
+              lines = [ln.strip() for ln in text.splitlines()[-40:]]
+          else:
+              lines = lines[-32:]
+          chunk = []
+          emitted = 0
+          for ln in lines:
+              chunk.append(ln[:220])
+              if len(chunk) >= 4:
+                  print("::error::" + " | ".join(chunk))
+                  chunk = []
+                  emitted += 1
+                  if emitted >= 8:
+                      break
+          if chunk and emitted < 8:
+              print("::error::" + " | ".join(chunk))
+          PY
+          fi
+          exit "$status"
