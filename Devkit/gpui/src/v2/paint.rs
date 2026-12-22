@@ -235,12 +235,18 @@ impl Painter<'_, '_> {
         );
         dimensions(w, h)?;
         let force = word(item.p, 48) as usize > gpu::MAX_GPU_STOPS;
+        let (raster_w, raster_h) = if item.op == 65 {
+            (w.saturating_mul(5).min(256), h.saturating_mul(5).min(256))
+        } else {
+            (w, h)
+        };
+        dimensions(raster_w, raster_h)?;
         #[cfg(has_effects)]
         if let Some(tile) = self.cache.gradient(
             self.renderer,
             item,
-            w,
-            h,
+            raster_w,
+            raster_h,
             force,
             [
                 bounds.origin.x.0,

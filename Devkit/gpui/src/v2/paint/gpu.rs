@@ -52,12 +52,10 @@ fragment float4 loom_layer_fragment(LoomOut in [[stage_in]], constant float *u [
 
 vertex LoomOut loom_gradient_vertex(uint id [[vertex_id]], constant float *u [[buffer(4)]]) {
     float2 corner = float2((id == 1 || id == 4 || id == 5) ? 1. : 0., (id == 2 || id == 3 || id == 5) ? 1. : 0.);
-    constant float *align = u + 13 + int(u[12]) * 5;
-    float2 local = corner * float2(align[2], align[3]) - float2(align[0], align[1]);
     LoomOut o;
     o.position = float4(corner.x * 2. - 1., 1. - corner.y * 2., 0., 1.);
-    o.uv = local / float2(u[2], u[3]);
-    o.local = local;
+    o.uv = corner;
+    o.local = corner * float2(u[2], u[3]);
     return o;
 }
 
@@ -111,7 +109,7 @@ static SHADERS: std::sync::LazyLock<&'static str> = std::sync::LazyLock::new(|| 
 });
 
 /// The largest stop count that fits the custom pass uniform limit.
-pub(super) const MAX_GPU_STOPS: usize = (1023 - 17) / 5;
+pub(super) const MAX_GPU_STOPS: usize = (1023 - 13) / 5;
 
 fn ndc(bounds: Rect, x: f32, y: f32) -> [f32; 2] {
     [
@@ -228,21 +226,10 @@ pub(super) fn gradient(
             a as f32 / 255.,
         ]);
     }
-    let left = bounds.left().0.floor();
-    let top = bounds.top().0.floor();
-    let right = bounds.right().0.ceil();
-    let bottom = bounds.bottom().0.ceil();
-    let aligned = rect(left, top, (right - left).max(1.), (bottom - top).max(1.));
-    uniforms.extend([
-        bounds.left().0 - left,
-        bounds.top().0 - top,
-        aligned.size.width.0,
-        aligned.size.height.0,
-    ]);
     renderer.paint_inputs(
         scene,
         CustomPass {
-            bounds: aligned,
+            bounds,
             content_mask: state.mask(),
             source: *SHADERS,
             vertex: "loom_gradient_vertex",
