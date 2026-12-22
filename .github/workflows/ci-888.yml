@@ -41,7 +41,7 @@ jobs:
       - name: Check unsafe additions
         run: |
           cd repo
-          git fetch -q --depth 50 https://github.com/TelegramMessenger/Loom.git main
+          git fetch -q https://github.com/TelegramMessenger/Loom.git main
           scripts/unsafe-diff.sh FETCH_HEAD HEAD
 
   mac:
