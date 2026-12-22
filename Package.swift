@@ -43,7 +43,7 @@ let package = Package(
     targets: [
         .target(name: "LoomBenchSupport", swiftSettings: benchSettings),
         .target(name: "LoomPortableSIMD"),
-        .target(name: "LoomSIMD", dependencies: [.target(name: "LoomPortableSIMD", condition: .when(platforms: [.linux, .windows, .android]))]),
+        .target(name: "LoomSIMD", dependencies: ["LoomPortableSIMD"]),
         .target(name: "LoomGeometry"),
         .target(name: "LoomCoreAnimation", dependencies: ["LoomGeometry"]),
         .target(name: "LoomCoreAnimationCA", dependencies: ["LoomCoreAnimation"]),
