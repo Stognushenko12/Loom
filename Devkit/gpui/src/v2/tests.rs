@@ -785,7 +785,61 @@ fn changing_gradients_use_a_shader_and_stable_ones_a_bitmap() {
         let pixels = warm.read(&frame).unwrap();
         let cold = surface(1024, 768).read(&frame).unwrap();
         // Shader and bitmap evaluate the same stops within rounding.
-        assert!(close(&pixels, &cold, 2));
+        if !close(&pixels, &cold, 2) {
+            let mut over2 = 0usize;
+            let mut over8 = 0usize;
+            let mut max = 0u8;
+            let mut warm_only = 0usize;
+            let mut cold_only = 0usize;
+            let mut both = 0usize;
+            let mut first = None;
+            let mut min_x = 1024usize;
+            let mut min_y = 768usize;
+            let mut max_x = 0usize;
+            let mut max_y = 0usize;
+            for (i, (x, y)) in pixels
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(cold.as_chunks::<4>().0)
+                .enumerate()
+            {
+                let delta = x
+                    .iter()
+                    .zip(y.iter())
+                    .map(|(p, q)| p.abs_diff(*q))
+                    .max()
+                    .unwrap_or(0);
+                if delta > max {
+                    max = delta;
+                    first = Some((i % 1024, i / 1024, *x, *y, delta));
+                }
+                over2 += usize::from(delta > 2);
+                over8 += usize::from(delta > 8);
+                if delta > 2 {
+                    let px = i % 1024;
+                    let py = i / 1024;
+                    min_x = min_x.min(px);
+                    min_y = min_y.min(py);
+                    max_x = max_x.max(px);
+                    max_y = max_y.max(py);
+                    warm_only += usize::from(x[3] != 0 && y[3] == 0);
+                    cold_only += usize::from(x[3] == 0 && y[3] != 0);
+                    both += usize::from(x[3] != 0 && y[3] != 0);
+                }
+            }
+            let at = |buf: &[u8], px: usize, py: usize| {
+                let i = (py * 1024 + px) * 4;
+                [buf[i], buf[i + 1], buf[i + 2], buf[i + 3]]
+            };
+            panic!(
+                "seq {seq} over2 {over2} over8 {over8} max {max} first {first:?} warm_only {warm_only} cold_only {cold_only} both {both} box {min_x},{min_y}-{max_x},{max_y} warm138 {:?} cold138 {:?} warm974 {:?} cold974 {:?}",
+                at(&pixels, 138, 35),
+                at(&cold, 138, 35),
+                at(&pixels, 974, 108),
+                at(&cold, 974, 108),
+            );
+        }
         // The 24 recolored gradients stay on the shader, the rest are cached.
         assert_eq!(warm.scene.customs.len(), 24);
         assert_eq!(warm.scene.polychrome_sprites.len(), 168);
