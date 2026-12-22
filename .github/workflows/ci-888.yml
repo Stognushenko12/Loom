@@ -1,0 +1,58 @@
+name: CI 888
+
+on:
+  push:
+    branches: [ci-888]
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    container: swift:6.4.4-noble
+    steps:
+      - name: Install dependencies
+        run: |
+          apt-get update
+          apt-get install -y git build-essential pkg-config curl libfontconfig-dev libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+          . "$HOME/.cargo/env"
+          rustc --version
+          swift --version
+      - name: Check out check-888
+        run: |
+          git clone -q --branch check-888 https://github.com/Stognushenko12/Loom.git repo
+          cd repo
+          git log -1 --format='%H %an %s'
+      - name: Build the GPUI host library
+        run: |
+          . "$HOME/.cargo/env"
+          cd repo/Devkit/gpui
+          cargo rustc --release --locked --lib --crate-type cdylib --features desktop -- -C link-arg=-Wl,-soname,libloom_gpui.so
+          ls -la target/release/libloom_gpui.so
+      - name: Run the strings parser regression test
+        run: |
+          cd repo/Devkit/desktop
+          export LOOM_HOST_LIBRARY="$PWD/../gpui/target/release"
+          export LD_LIBRARY_PATH="$LOOM_HOST_LIBRARY"
+          swift test --filter testStringsParserReadsLFAndCRLFRecords
+      - name: Check unsafe additions
+        run: |
+          cd repo
+          git fetch -q --depth 50 https://github.com/TelegramMessenger/Loom.git main
+          scripts/unsafe-diff.sh FETCH_HEAD HEAD
+
+  mac:
+    runs-on: macos-26-intel
+    timeout-minutes: 60
+    steps:
+      - name: Run the strings parser regression test
+        run: |
+          git clone -q --branch check-888 https://github.com/Stognushenko12/Loom.git repo
+          cd repo
+          git log -1 --format='%H %an %s'
+          cd Devkit/desktop
+          ./package.sh
+          swift test --filter testStringsParserReadsLFAndCRLFRecords
