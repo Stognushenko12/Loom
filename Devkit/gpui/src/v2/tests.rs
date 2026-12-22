@@ -1045,3 +1045,149 @@ fn failed_draw_is_retried_on_next_identical_frame() {
     assert_eq!(submit(&mut s, &frame_b), 1);
     assert_eq!(submit(&mut s, &frame_b), 0);
 }
+
+fn assert_partial_matches_full(first: &[u8], second: &[u8], w: u32, h: u32) {
+    let mut warm = surface(w, h);
+    let _ = warm.read(first).unwrap();
+    let partial = warm.read(second).unwrap();
+    let full = surface(w, h).read(second).unwrap();
+    assert_eq!(partial, full);
+}
+
+#[test]
+fn partial_frame_matches_full_redraw_for_moving_appearing_and_disappearing_items() {
+    let mut bg = List::new();
+    bg.quad([0., 0., 128., 128.], WHITE);
+    let background = bg.finish();
+
+    let mut first = List::new();
+    first.quad([0., 0., 128., 128.], WHITE);
+    first.quad([20., 24., 11., 11.], BLUE);
+    let frame_a = first.finish();
+
+    let mut moved = List::new();
+    moved.quad([0., 0., 128., 128.], WHITE);
+    moved.quad([28., 26., 11., 11.], BLUE);
+    let frame_b = moved.finish();
+
+    assert_partial_matches_full(&frame_a, &frame_b, 128, 128);
+    assert_partial_matches_full(&background, &frame_a, 128, 128);
+    assert_partial_matches_full(&frame_a, &background, 128, 128);
+
+    let mut warm = surface(128, 128);
+    warm.read(&frame_a).unwrap();
+    warm.read(&frame_b).unwrap();
+    assert!(matches!(warm.last_damage, damage::Damage::Rect(_)));
+}
+
+#[test]
+fn partial_frame_matches_full_redraw_for_clips_masks_and_shadows() {
+    let clip_frame = |color: u32| {
+        let mut list = List::new();
+        list.quad([0., 0., 128., 128.], WHITE);
+        list.push(7, &[F(16.), F(16.), F(40.), F(40.), 0, 0, 0, 0]);
+        list.quad([8., 8., 64., 64.], color);
+        list.push(8, &[]);
+        list.finish()
+    };
+    assert_partial_matches_full(&clip_frame(RED), &clip_frame(BLUE), 128, 128);
+
+    let mask_frame = |x: f32| {
+        let mut list = List::new();
+        list.quad([0., 0., 128., 128.], WHITE);
+        list.push(66, &[]);
+        list.quad([24., 24., 32., 32.], WHITE);
+        list.push(67, &[]);
+        list.quad([x, 28., 20., 20.], RED);
+        list.push(68, &[]);
+        list.finish()
+    };
+    assert_partial_matches_full(&mask_frame(20.), &mask_frame(30.), 128, 128);
+
+    let shadow_frame = |spread: f32| {
+        let mut list = List::new();
+        list.quad([0., 0., 128., 128.], WHITE);
+        list.push(
+            3,
+            &[
+                F(40.),
+                F(40.),
+                F(24.),
+                F(24.),
+                0,
+                0,
+                0,
+                0,
+                BLUE,
+                0,
+                0,
+                F(2.),
+                F(3.),
+                F(4.),
+                F(spread),
+                0x00000080,
+            ],
+        );
+        list.finish()
+    };
+    assert_partial_matches_full(&shadow_frame(1.), &shadow_frame(3.), 128, 128);
+}
+
+#[test]
+fn partial_frame_matches_full_redraw_when_a_quad_moves_over_a_gradient() {
+    let frame = |x: f32| {
+        let mut list = List::new();
+        list.push(
+            64,
+            &[
+                F(0.),
+                F(0.),
+                F(128.),
+                F(128.),
+                0,
+                0,
+                0,
+                0,
+                F(0.5),
+                F(0.5),
+                F(1.),
+                F(1.),
+                2,
+                0,
+                RED,
+                F(1.),
+                BLUE,
+            ],
+        );
+        list.quad([x, 48., 16., 16.], WHITE);
+        list.finish()
+    };
+    let first = frame(20.);
+    let second = frame(36.);
+    let mut warm = surface(128, 128);
+    let _ = warm.read(&first).unwrap();
+    let partial = warm.read(&second).unwrap();
+    let mut full = surface(128, 128);
+    full.prepare(&first).unwrap();
+    let redraw = full.read(&second).unwrap();
+    assert_eq!(partial, redraw);
+}
+
+#[test]
+fn resize_and_missing_previous_frame_match_a_full_redraw() {
+    let mut list = List::new();
+    list.quad([10., 10., 40., 40.], BLUE);
+    let frame = list.finish();
+
+    let mut warm = surface(128, 128);
+    warm.read(&frame).unwrap();
+    warm.resize(160, 96, 1.).unwrap();
+    assert_eq!(warm.last_damage, damage::Damage::Full);
+    let after_resize = warm.read(&frame).unwrap();
+    let fresh = surface(160, 96).read(&frame).unwrap();
+    assert_eq!(after_resize, fresh);
+
+    let first = surface(128, 128).read(&frame).unwrap();
+    let again = surface(128, 128).read(&frame).unwrap();
+    assert_eq!(first, again);
+}
