@@ -17,6 +17,8 @@ mod notifications;
 #[cfg(target_os = "linux")]
 mod portal;
 mod scroll;
+#[cfg(target_os = "linux")]
+mod session;
 mod stage;
 mod surface;
 mod text;

@@ -18,9 +18,14 @@ public final class LinuxPlatform: PlatformServicing {
     public var input: PlatformInput { base.input }
     public var glass: PlatformGlassFactory { base.glass }
 
-    init(portal: (PortalBus & PortalWorkspaceBus)?, notifications: DesktopNotificationBus?, monitors: LinuxDisplaySource?) {
+    private let session: DesktopSessionEvents?
+
+    init(portal: (PortalBus & PortalWorkspaceBus)?, notifications: DesktopNotificationBus?, monitors: LinuxDisplaySource?, session: DesktopSessionBus? = nil) {
         base = Platform.current
-        workspace = portal.map { [base] in PortalWorkspace(bus: $0, base: base.workspace) } ?? base.workspace
+        let workspace: PlatformWorkspace = portal.map { [base] in PortalWorkspace(bus: $0, base: base.workspace) } ?? base.workspace
+        let events = session.map { DesktopSessionEvents(bus: $0) }
+        self.session = events
+        self.workspace = LinuxWorkspace(base: workspace, events: events)
         filePanels = portal.map { PortalFilePanels(bus: $0) } ?? base.filePanels
         self.notifications = notifications.map { DesktopNotificationCenter(bus: $0) } ?? base.notifications
         screens = monitors.map { LinuxScreens(source: $0) } ?? base.screens
@@ -32,8 +37,9 @@ public final class LinuxPlatform: PlatformServicing {
         let portal = HostPortalBus.connect()
         let notifications = HostNotificationBus.connect()
         let monitors = HostMonitors.connect()
-        guard portal != nil || notifications != nil || monitors != nil else { return false }
-        Platform.install(LinuxPlatform(portal: portal, notifications: notifications, monitors: monitors))
+        let session = HostSessionBus.connect()
+        guard portal != nil || notifications != nil || monitors != nil || session != nil else { return false }
+        Platform.install(LinuxPlatform(portal: portal, notifications: notifications, monitors: monitors, session: session))
         return true
     }
 }
