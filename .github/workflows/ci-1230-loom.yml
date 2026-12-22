@@ -66,7 +66,8 @@ jobs:
         run: |
           . "$HOME/.cargo/env"
           cd telegram/packages/Loom/Devkit/gpui
-          cargo rustc --release --locked --lib --crate-type cdylib --features desktop -- -C link-arg=-Wl,-soname,libloom_gpui.so
+          cargo rustc --release --locked --lib --crate-type cdylib --features capture -- -C link-arg=-Wl,-soname,libloom_gpui.so
+          nm -D target/release/libloom_gpui.so | grep -E 'loom_session_connect|loom_session_handled|loom_host_capture' || true
           ls -la target/release/libloom_gpui.so
       - name: Write mock desktop services
         run: |
