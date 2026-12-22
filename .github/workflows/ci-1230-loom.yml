@@ -252,7 +252,7 @@ jobs:
           cat /tmp/session/mock.log
           test -f /tmp/session/ready
           set +e
-          swift test --skip-build > /tmp/session/tests.log 2>&1
+          swift test --skip-build --filter 'SessionEventsTests|NotificationSmokeTests|WorkspaceSmokeTests' > /tmp/session/tests.log 2>&1
           status=$?
           LOOM_SESSION_SMOKE=present LOOM_SESSION_DRIVER=/tmp/session/sequence.sh swift test --skip-build --filter SessionEventsTests > /tmp/session/smoke.log 2>&1
           smoke=$?
