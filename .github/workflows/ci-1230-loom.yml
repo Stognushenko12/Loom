@@ -1,0 +1,284 @@
+name: CI 1230 Loom
+
+on:
+  push:
+    branches: [ci-1230-loom]
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    container: swift:6.4.4-noble
+    steps:
+      - name: Install dependencies
+        run: |
+          apt-get update
+          apt-get install -y git build-essential dbus dbus-daemon python3-gi libfontconfig-dev libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev pkg-config curl
+          if ! command -v cargo >/dev/null; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+          fi
+          . "$HOME/.cargo/env"
+          rustc --version
+          swift --version
+      - name: Check out sources
+        run: |
+          git clone -q --depth 1 --branch loom https://github.com/TelegramMessenger/telegram-macos.git telegram
+          rm -rf telegram/packages/Loom
+          git clone -q --branch check-1230-loom https://github.com/Stognushenko12/Loom.git telegram/packages/Loom
+          cd telegram/packages/Loom
+          git log --oneline -1
+          git -C ../.. log --oneline -1
+          ls ../PlatformServices/Sources/PlatformLinux
+      - name: Use a graphics stand-in on Linux
+        run: |
+          cd telegram/packages/PlatformServices
+          mkdir -p Sources/GraphicsStandIn
+          printf '@_exported import Foundation\npublic final class CGImage {}\npublic struct CGColor: Equatable {}\npublic struct CGColorSpace: Equatable {}\n' > Sources/GraphicsStandIn/StandIn.swift
+          grep -rl '^import CoreGraphics$' Sources ../Loom/Devkit/desktop/Sources ../Loom/Devkit/desktop/Tests | xargs sed -i 's/^import CoreGraphics$/import GraphicsStandIn/'
+          sed -i 's/.target(name: "PlatformServices")/.target(name: "GraphicsStandIn"), .target(name: "PlatformServices", dependencies: ["GraphicsStandIn"])/' Package.swift
+          sed -i 's/.target(name: "PlatformLinux", dependencies: \["PlatformServices"\])/.target(name: "PlatformLinux", dependencies: ["PlatformServices", "GraphicsStandIn"])/' Package.swift
+          sed -i 's/.library(name: "PlatformLinux", targets: \["PlatformLinux"\]),/.library(name: "PlatformLinux", targets: ["PlatformLinux"]), .library(name: "GraphicsStandIn", targets: ["GraphicsStandIn"]),/' Package.swift
+          cd ../Loom/Devkit/desktop
+          python3 - <<'PY'
+          from pathlib import Path
+          path = Path("Package.swift")
+          text = path.read_text()
+          old = 'let linux: [Target.Dependency] = ["CLoomHost", .product(name: "PlatformServices", package: "PlatformServices"), .product(name: "PlatformLinux", package: "PlatformServices")]'
+          if old not in text:
+              raise SystemExit("linux dependency line not found")
+          text = text.replace(old, old[:-1] + ', .product(name: "GraphicsStandIn", package: "PlatformServices")]')
+          text = text.replace('.target(name: "WindowsClipboard", dependencies: ["CLoomHost"]),\n', '')
+          text = text.replace('.testTarget(name: "WindowsClipboardTests", dependencies: ["WindowsClipboard"], linkerSettings: secondTestLink),\n', '')
+          text = text.replace('if target.name == "LoomDesktop" { target.dependencies.append("WindowsClipboard") }\n', '')
+          path.write_text(text)
+          PY
+          grep -n 'WindowsClipboard\|GraphicsStandIn' Package.swift ../../../PlatformServices/Package.swift
+      - name: Test the Rust host
+        run: |
+          . "$HOME/.cargo/env"
+          cd telegram/packages/Loom/Devkit/gpui
+          cargo test --locked --features desktop --lib 2>&1 | tee /tmp/rust.log | grep -E '^test |test result|error|warning: unused|FAILED|panicked' || true
+          if grep -qE '^error|FAILED|could not compile' /tmp/rust.log; then grep -nE -A 8 '^error' /tmp/rust.log | head -120; exit 1; fi
+      - name: Build the host library
+        run: |
+          . "$HOME/.cargo/env"
+          cd telegram/packages/Loom/Devkit/gpui
+          cargo rustc --release --locked --lib --crate-type cdylib --features desktop -- -C link-arg=-Wl,-soname,libloom_gpui.so
+          ls -la target/release/libloom_gpui.so
+      - name: Write mock desktop services
+        run: |
+          mkdir -p /tmp/session
+          cat > /tmp/session/bus.conf <<'XML'
+          <!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN" "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
+          <busconfig>
+            <type>session</type>
+            <listen>unix:tmpdir=/tmp</listen>
+            <policy context="default">
+              <allow send_destination="*" eavesdrop="true"/>
+              <allow eavesdrop="true"/>
+              <allow own="*"/>
+            </policy>
+          </busconfig>
+          XML
+          cat > /tmp/session/mock.py <<'PY'
+          import os
+          import select
+          import gi
+          gi.require_version("Gio", "2.0")
+          from gi.repository import Gio, GLib
+
+          SESSION_PATH = "/org/freedesktop/login1/session/_31"
+          inhibitors = []
+
+          class Service:
+              def __init__(self, bus_type, name, objects):
+                  self.objects = objects
+                  self.connection = Gio.bus_get_sync(bus_type, None)
+                  self.registrations = []
+                  for path, xml in objects.items():
+                      node = Gio.DBusNodeInfo.new_for_xml(xml)
+                      for interface in node.interfaces:
+                          self.registrations.append(self.connection.register_object(path, interface, self.call, self.get_property, None))
+                  Gio.bus_own_name_on_connection(self.connection, name, Gio.BusNameOwnerFlags.NONE, None, None)
+
+              def call(self, connection, sender, path, interface, method, parameters, invocation):
+                  args = parameters.unpack()
+                  if method in ("GetSessionByPID", "GetSession"):
+                      invocation.return_value(GLib.Variant("(o)", (SESSION_PATH,)))
+                  elif method == "GetAll":
+                      invocation.return_value(GLib.Variant("(a{sv})", ({"Active": GLib.Variant("b", True), "LockedHint": GLib.Variant("b", False)},)))
+                  elif method == "Inhibit":
+                      read_fd, write_fd = os.pipe()
+                      inhibitors.append((read_fd, write_fd))
+                      fd_list = Gio.UnixFDList.new()
+                      index = fd_list.append(write_fd)
+                      invocation.return_value_with_unix_fd_list(GLib.Variant("(h)", (index,)), fd_list)
+                      os.close(write_fd)
+                      print("inhibit", args, flush=True)
+                  elif method == "GetActive":
+                      invocation.return_value(GLib.Variant("(b)", (False,)))
+                  elif method == "Get":
+                      invocation.return_value(GLib.Variant("(v)", (GLib.Variant("i", 0),)))
+                  elif method == "Emit":
+                      emit(args[0])
+                      invocation.return_value(None)
+                  elif method == "InhibitorClosed":
+                      closed = False
+                      if inhibitors:
+                          readable, _, _ = select.select([inhibitors[0][0]], [], [], 0)
+                          if readable:
+                              closed = os.read(inhibitors[0][0], 1) == b""
+                      invocation.return_value(GLib.Variant("(b)", (closed,)))
+                  else:
+                      invocation.return_dbus_error("org.freedesktop.DBus.Error.UnknownMethod", method)
+
+              def get_property(self, connection, sender, path, interface, name):
+                  if name == "PowerSaveMode":
+                      return GLib.Variant("i", 0)
+                  if name == "Active":
+                      return GLib.Variant("b", True)
+                  if name == "LockedHint":
+                      return GLib.Variant("b", False)
+                  return None
+
+          system = None
+          desktop = None
+
+          def emit(step):
+              print("emit", step, flush=True)
+              if step in ("sleep", "wake"):
+                  system.connection.emit_signal(None, "/org/freedesktop/login1", "org.freedesktop.login1.Manager", "PrepareForSleep", GLib.Variant("(b)", (step == "sleep",)))
+              elif step in ("lock", "unlock"):
+                  system.connection.emit_signal(None, SESSION_PATH, "org.freedesktop.login1.Session", "Lock" if step == "lock" else "Unlock", None)
+              elif step in ("display-off", "display-on"):
+                  mode = 3 if step == "display-off" else 0
+                  desktop.connection.emit_signal(None, "/org/gnome/Mutter/DisplayConfig", "org.freedesktop.DBus.Properties", "PropertiesChanged", GLib.Variant("(sa{sv}as)", ("org.gnome.Mutter.DisplayConfig", {"PowerSaveMode": GLib.Variant("i", mode)}, [])))
+              elif step in ("saver-on", "saver-off"):
+                  desktop.connection.emit_signal(None, "/org/freedesktop/ScreenSaver", "org.freedesktop.ScreenSaver", "ActiveChanged", GLib.Variant("(b)", (step == "saver-on",)))
+
+          login = """
+          <node>
+            <interface name="org.freedesktop.login1.Manager">
+              <method name="GetSessionByPID"><arg type="u" direction="in"/><arg type="o" direction="out"/></method>
+              <method name="GetSession"><arg type="s" direction="in"/><arg type="o" direction="out"/></method>
+              <method name="Inhibit"><arg type="s" direction="in"/><arg type="s" direction="in"/><arg type="s" direction="in"/><arg type="s" direction="in"/><arg type="h" direction="out"/></method>
+              <signal name="PrepareForSleep"><arg type="b"/></signal>
+            </interface>
+            <interface name="org.loom.Test">
+              <method name="Emit"><arg type="s" direction="in"/></method>
+              <method name="InhibitorClosed"><arg type="b" direction="out"/></method>
+            </interface>
+          </node>
+          """
+          session = """
+          <node>
+            <interface name="org.freedesktop.login1.Session">
+              <property name="Active" type="b" access="read"/>
+              <property name="LockedHint" type="b" access="read"/>
+              <signal name="Lock"/>
+              <signal name="Unlock"/>
+            </interface>
+          </node>
+          """
+          saver = """
+          <node>
+            <interface name="org.freedesktop.ScreenSaver">
+              <method name="GetActive"><arg type="b" direction="out"/></method>
+              <signal name="ActiveChanged"><arg type="b"/></signal>
+            </interface>
+          </node>
+          """
+          display = """
+          <node>
+            <interface name="org.gnome.Mutter.DisplayConfig">
+              <property name="PowerSaveMode" type="i" access="read"/>
+            </interface>
+          </node>
+          """
+          system = Service(Gio.BusType.SYSTEM, "org.freedesktop.login1", {"/org/freedesktop/login1": login, SESSION_PATH: session})
+          desktop = Service(Gio.BusType.SESSION, "org.freedesktop.ScreenSaver", {"/org/freedesktop/ScreenSaver": saver})
+          display_service = Service(Gio.BusType.SESSION, "org.gnome.Mutter.DisplayConfig", {"/org/gnome/Mutter/DisplayConfig": display})
+          open("/tmp/session/ready", "w").close()
+          GLib.MainLoop().run()
+          PY
+          cat > /tmp/session/sequence.sh <<'SH'
+          #!/bin/bash
+          call() {
+            python3 - "$1" <<'PY'
+          import sys
+          import gi
+          gi.require_version("Gio", "2.0")
+          from gi.repository import Gio, GLib
+          step = sys.argv[1]
+          bus = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
+          if step == "inhibitor":
+              result = bus.call_sync("org.freedesktop.login1", "/org/freedesktop/login1", "org.loom.Test", "InhibitorClosed", None, GLib.VariantType("(b)"), Gio.DBusCallFlags.NONE, 5000, None)
+              print("inhibitor " + ("closed" if result.unpack()[0] else "open"))
+          else:
+              bus.call_sync("org.freedesktop.login1", "/org/freedesktop/login1", "org.loom.Test", "Emit", GLib.Variant("(s)", (step,)), None, Gio.DBusCallFlags.NONE, 5000, None)
+          PY
+          }
+          sleep 1
+          call sleep
+          sleep 1
+          call inhibitor
+          for step in wake lock unlock display-off display-on saver-on saver-off; do
+            call "$step"
+            sleep 0.5
+          done
+          SH
+          chmod +x /tmp/session/sequence.sh
+      - name: Test LinuxPortal
+        run: |
+          cd telegram/packages/Loom/Devkit/desktop
+          export LOOM_HOST_LIBRARY="$PWD/../gpui/target/release"
+          export LD_LIBRARY_PATH="$LOOM_HOST_LIBRARY"
+          set +e
+          swift build --build-tests > /tmp/session/build.log 2>&1
+          build=$?
+          set -e
+          grep -E 'error:|Build complete' /tmp/session/build.log | sort -u | head -40
+          test "$build" -eq 0
+          dbus-daemon --config-file=/tmp/session/bus.conf --fork --print-address --nopidfile > /tmp/session/system-address
+          dbus-daemon --config-file=/tmp/session/bus.conf --fork --print-address --nopidfile > /tmp/session/session-address
+          export DBUS_SYSTEM_BUS_ADDRESS="$(cat /tmp/session/system-address)"
+          export DBUS_SESSION_BUS_ADDRESS="$(cat /tmp/session/session-address)"
+          python3 /tmp/session/mock.py > /tmp/session/mock.log 2>&1 &
+          for i in $(seq 1 50); do [ -f /tmp/session/ready ] && break; sleep 0.2; done
+          cat /tmp/session/mock.log
+          test -f /tmp/session/ready
+          set +e
+          swift test --skip-build > /tmp/session/tests.log 2>&1
+          status=$?
+          LOOM_SESSION_SMOKE=present LOOM_SESSION_DRIVER=/tmp/session/sequence.sh swift test --skip-build --filter SessionEventsTests > /tmp/session/smoke.log 2>&1
+          smoke=$?
+          set -e
+          grep -E 'Test Suite|Test Case|Executed|error|failed|skipped' /tmp/session/tests.log || true
+          echo "default_tests_exit:$status"
+          grep -E 'Test Suite|Test Case|Executed|error|failed|skipped|session smoke|XCTAssert' /tmp/session/smoke.log || true
+          echo "smoke_exit:$smoke"
+          echo '--- mock ---'
+          cat /tmp/session/mock.log
+          test "$status" -eq 0
+          test "$smoke" -eq 0
+
+  mac:
+    runs-on: macos-26-intel
+    timeout-minutes: 40
+    steps:
+      - name: Build LoomDesktop on macOS
+        run: |
+          git clone -q --branch check-1230-loom https://github.com/Stognushenko12/Loom.git repo
+          cd repo/Devkit/desktop
+          git log --oneline -1
+          ./package.sh
+          swift test --filter LoomDesktopTests 2>&1 | grep -E 'Test Suite|Executed|error|failed' || true
+      - name: Check unsafe additions
+        run: |
+          cd repo
+          git fetch -q --depth 50 https://github.com/TelegramMessenger/Loom.git main
+          scripts/unsafe-diff.sh FETCH_HEAD HEAD
+          echo unsafe-diff-ok
