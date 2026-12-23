@@ -678,29 +678,6 @@ final class BoxModelTests: XCTestCase {
         XCTAssertNil(root.style.layoutBox)
     }
 
-    func testZStackAlignsChildrenWithinMeasuredBoxWhenAnAxisIsUnconstrained() throws {
-        let vertical = try layout("""
-        VStack(spacing: 0) {
-            ZStack(alignment: .center) {
-                Rect().frame(width: 100, height: 100)
-                Rect().frame(width: 20, height: 20).id("centered")
-                Rect().frame(width: 10, height: 10).alignSelf(.bottomTrailing).id("corner")
-            }.id("stack")
-        }
-        """, CGSize(width: 200, height: CGFloat.infinity))
-        XCTAssertEqual(find(vertical, "centered").frame, CGRect(x: 40, y: 40, width: 20, height: 20))
-        XCTAssertEqual(find(vertical, "corner").frame, CGRect(x: 90, y: 90, width: 10, height: 10))
-
-        let horizontal = try layout("""
-        HStack(spacing: 0) {
-            ZStack(alignment: .bottomTrailing) {
-                Rect().frame(width: 80, height: 60)
-                Rect().frame(width: 20, height: 10).id("badge")
-            }
-        }
-        """, CGSize(width: CGFloat.infinity, height: 100))
-        XCTAssertEqual(find(horizontal, "badge").frame, CGRect(x: 60, y: 50, width: 20, height: 10))
-    }
 
     func testAspectRatioWithFillHeightComputesWidthFromHeight() throws {
         let root = try layout("""

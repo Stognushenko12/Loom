@@ -1046,7 +1046,6 @@ final class SVGTests: XCTestCase {
         XCTAssertFalse(content.nodes[6].stroke.isNone)
     }
 
-
     func testTransformUnitsAreCaseInsensitive() throws {
         let (content, _) = try vector("""
         <svg viewBox="0 0 100 100">
