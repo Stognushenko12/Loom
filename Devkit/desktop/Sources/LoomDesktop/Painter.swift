@@ -169,6 +169,7 @@ final class Painter {
     }
 
     func paint(_ root: Element, size: CGSize, background: Ink, on canvas: Canvas = Canvas()) -> Double? {
+        images.samples.beginFrame()
         (wake, paced) = (nil, nil)
         (showsGuarded, isGuarded) = (false, false)
         strips.removeAll(keepingCapacity: true)
