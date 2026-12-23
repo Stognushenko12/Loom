@@ -12,10 +12,14 @@ public enum LoomPieChartLabelPlan {
     }
 
     public static func pixelSize(pointSize: CGSize, scale: CGFloat, sideLimit: Int) -> (width: Int, height: Int)? {
-        let w = Int(ceil(pointSize.width * scale))
-        let h = Int(ceil(pointSize.height * scale))
-        guard w > 0, h > 0, w <= sideLimit, h <= sideLimit else { return nil }
-        return (w, h)
+        guard pointSize.width.isFinite, pointSize.height.isFinite, scale.isFinite,
+              pointSize.width > 0, pointSize.height > 0, scale > 0, sideLimit > 0 else { return nil }
+        let rawWidth = ceil(pointSize.width * scale)
+        let rawHeight = ceil(pointSize.height * scale)
+        let limit = CGFloat(sideLimit)
+        guard rawWidth.isFinite, rawHeight.isFinite, rawWidth > 0, rawHeight > 0,
+              rawWidth <= limit, rawHeight <= limit else { return nil }
+        return (Int(rawWidth), Int(rawHeight))
     }
 
     public static func shouldRebuildTotal(

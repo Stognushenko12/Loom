@@ -6,8 +6,11 @@ struct InkPixelSpan: Equatable {
     var length: Int { end - start }
 
     init(from low: CGFloat, to high: CGFloat, pad: Int) {
-        start = Int(low.rounded(.down)) - pad
-        end = Int(high.rounded(.up)) + pad
+        let limit = CGFloat(Int32.max / 2)
+        let clampedLow = low.isFinite ? Int(min(limit, max(-limit, low.rounded(.down)))) : 0
+        let clampedHigh = high.isFinite ? Int(min(limit, max(-limit, high.rounded(.up)))) : 0
+        start = clampedLow - pad
+        end = clampedHigh + pad
     }
 
     func margin(in side: Int) -> Int? {

@@ -453,8 +453,9 @@ struct GPUILayerTracks {
 
     func outline(_ look: GPUIAnimatedLook) -> GPUIOutline? {
         guard let place = look.outline, outlines.count > 1 else { return nil }
-        let first = max(0, min(outlines.count - 2, Int(place.rounded(.down))))
-        return outlines[first].mixed(with: outlines[first + 1], by: place - Double(first))
+        let clamped = place.isNaN ? 0 : min(Double(outlines.count - 1), max(0, place))
+        let first = min(outlines.count - 2, Int(clamped.rounded(.down)))
+        return outlines[first].mixed(with: outlines[first + 1], by: place.isFinite ? place - Double(first) : clamped - Double(first))
     }
 }
 #endif

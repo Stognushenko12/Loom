@@ -18,6 +18,8 @@ enum LoomChartPreviewSizePlan {
     }
 
     static func bitmapDimensions(width: CGFloat, height: CGFloat) -> (width: Int, height: Int) {
-        (Int(ceil(width)), Int(ceil(height)))
+        let w = width.isFinite ? Int(min(CGFloat(Int32.max), max(0, ceil(width)))) : 0
+        let h = height.isFinite ? Int(min(CGFloat(Int32.max), max(0, ceil(height)))) : 0
+        return (w, h)
     }
 }

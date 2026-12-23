@@ -13,7 +13,8 @@ struct VectorGradientSpread {
 
     init?(_ gradient: VectorGradient, covering area: CGRect) {
         let k = gradient.coords.map { CGFloat($0) }
-        guard let reach = Self.reach(k, radial: gradient.radial, covering: area) else { return nil }
+        guard let reach = Self.reach(k, radial: gradient.radial, covering: area),
+              reach.from.isFinite, reach.to.isFinite else { return nil }
         let first = Int(floor(min(CGFloat(Int32.max), max(-Self.farthestPeriod, reach.from))))
         let last = max(first + 1, Int(ceil(min(Self.farthestPeriod, max(-Self.farthestPeriod, reach.to)))))
         (offsets, colors) = Self.stops(gradient, periods: first..<last)

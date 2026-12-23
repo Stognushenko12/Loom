@@ -32,9 +32,13 @@ struct ChartTooltipBox: Equatable {
     let outline: CGRect
 
     init?(size: CGSize, scale: CGFloat) {
-        pixelWidth = Int(ceil(size.width * scale))
-        pixelHeight = Int(ceil(size.height * scale))
-        guard pixelWidth > 0, pixelHeight > 0 else { return nil }
+        guard size.width.isFinite, size.height.isFinite, scale.isFinite,
+              size.width > 0, size.height > 0, scale > 0,
+              let w = Int(exactly: ceil(size.width * scale)),
+              let h = Int(exactly: ceil(size.height * scale)),
+              w > 0, h > 0 else { return nil }
+        pixelWidth = w
+        pixelHeight = h
         outline = CGRect(x: 0.5, y: 0.5, width: size.width - 1, height: size.height - 1)
     }
 }
