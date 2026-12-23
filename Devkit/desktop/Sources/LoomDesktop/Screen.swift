@@ -98,6 +98,11 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
     private var longPress: (() -> Void)?
     let tooltips: Tooltips
     private static var sessions: UInt32 = 0
+    weak var rowPinSource: Screen?
+    var rowPinFollowers: [RowPinFollower] = []
+    var rowPins: RowPins?
+    var ownFlightWindow: DesktopFlightWindow?
+    var windowOrigin: CGPoint?
     var scrollRouter = ScrollRouter()
     var glideOwner: GlideOwner?
     var scrollRoute = LoomScrollRoute()
@@ -592,7 +597,24 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
             painter.scene = { [unowned self] in scenes.paint($0, $1, $2, $3, turn: painter.turn, visible: $4) }
         }
         #endif
+        if !rowPinFollowers.isEmpty { notePinnedRowsRendered() }
+        if let rowPins {
+            rowPins.didRender(at: time)
+            if runtime.hasPendingChanges { root = session.layout(in: size) }
+        }
+        if DesktopFlights.hasWork {
+            flushFlights(at: time)
+            if runtime.hasPendingChanges { root = session.layout(in: size) }
+            painter.liftedFlights = DesktopFlights.liftedElements(for: self)
+            painter.liftedCaptures.removeAll(keepingCapacity: true)
+        } else if !painter.liftedFlights.isEmpty {
+            painter.liftedFlights.removeAll(keepingCapacity: true)
+            painter.liftedCaptures.removeAll(keepingCapacity: true)
+        }
         let wake = painter.paint(root, size: size, background: paintsBackground ? background : .clear, on: canvas)
+        if parent == nil, DesktopFlights.hasWork {
+            DesktopFlights.paintOverlay(in: effectiveFlightWindow, at: time, on: canvas, visible: Area(CGRect(origin: .zero, size: size)))
+        }
         if parent == nil { closeStaleMenu() }
         if parent == nil, painter.hostMenu == nil, let tip = tooltip { painter.paint(tooltip: tip.text, at: tip.at, in: size, on: canvas) }
         for child in embeds.values where !nested.values.contains(where: { $0 === child }) { child.cancelScroll() }
@@ -628,7 +650,8 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         for then in overlayEffects.takeFinished() { then() }
         loadMore.check(runtime) { _ = runtime.handle("loadMore", [.string($0)]) }
         let due = clock.next.map { max(0, $0 - time) }
-        if let next = [wake, due, swiping || scrolling || !slides.isEmpty || elasticEdge?.isHeld == false ? 1.0 / 60 : nil].compactMap({ $0 }).min() { loom_host_wake(next) }
+        let flightWake = DesktopFlights.hasWork ? DesktopFlights.nextWake(in: effectiveFlightWindow, at: time) : nil
+        if let next = [wake, due, rowPins?.nextWake(at: time), flightWake, swiping || scrolling || !slides.isEmpty || elasticEdge?.isHeld == false ? 1.0 / 60 : nil].compactMap({ $0 }).min() { loom_host_wake(next) }
         if let paced = painter.paced { loom_host_pace(paced) }
     }
 
@@ -716,7 +739,7 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         if look.oneSided, Turn(e).facesAway { return nil }
         let frame = e.frame, side = painter.cubes.rest(e), local: CGPoint
         if let side, !side.shows(side.pose(frame)) { return nil }
-        if side != nil || painter.swipes.swipe(e) != nil || look.moves(e) {
+        if side != nil || painter.swipes.swipe(e) != nil || look.moves(e) || painter.rowPins?.shift(for: e, at: painter.time) != nil {
             guard let back = painter.pose(e).inverse else { return nil }
             local = back.apply(p)
         } else {
@@ -2320,6 +2343,7 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
             e.scrollOffset.y = CGFloat(step.newOffset)
             e.sticksToBottom = e.scrollOffset.y >= e.maxScrollOffset - 0.5
             painter.scrolled = (e, clock.now)
+            notePinnedRowsScrolled()
         } else if e.isPager {
             swipe(e, to: CGFloat(step.newOffset))
         } else {
@@ -3641,6 +3665,7 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
             } else {
                 scroll.scrollOffset.y = max(0, min(scroll.maxScrollOffset, scroll.scrollOffset.y + step(frame.minY, frame.maxY, room.top, room.bottom)))
                 scroll.sticksToBottom = scroll.scrollOffset.y >= scroll.maxScrollOffset - 0.5
+                notePinnedRowsScrolled()
             }
         }
     }
@@ -3669,6 +3694,7 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         e.scrollOffset.y = min(max(0, e.scrollOffset.y + step), e.maxScrollOffset)
         e.sticksToBottom = e.scrollOffset.y >= e.maxScrollOffset - 0.5
         painter.scrolled = (e, clock.now)
+        notePinnedRowsScrolled()
     }
 }
 

@@ -184,13 +184,16 @@ final class Images {
 
     var host: ((String, CGSize) -> HostPicture?)?
 
-    func picture(_ name: String) -> UInt32? { lookup(name).map(open) }
+    func picture(_ name: String) -> UInt32? { name.hasPrefix(LoomFlightRecord.ghostPrefix) ? DesktopFlights.ghostHandle(named: name) : lookup(name).map(open) }
 
     func kind(_ name: String) -> LoomContentTransition.Picture {
         name.isEmpty ? .none : lookup(name) != nil || art(name) == nil ? .hosted : .plain
     }
 
     func size(_ name: String) -> CGSize? {
+        if name.hasPrefix(LoomFlightRecord.ghostPrefix), let ghost = DesktopFlights.ghost(named: name) {
+            return ghost.pixelSize
+        }
         switch art(name) {
         case let .vector(vector, icon)?:
             if let base = icon.base { return CGSize(width: base.side, height: base.side) }

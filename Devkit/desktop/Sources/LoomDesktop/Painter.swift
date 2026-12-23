@@ -130,6 +130,9 @@ final class Painter {
     var fireTimers: [Element] = []
     let mediaPlayers = MediaPlayers()
 
+    weak var rowPins: RowPins?
+    var liftedFlights: Set<ObjectIdentifier> = []
+    var liftedCaptures: [ObjectIdentifier: (canvas: Canvas, visible: Area)] = [:]
     var followsPointer = false
     var changingNodes: [Bool] = []
     var swappingNodes: [Bool] = []
@@ -296,7 +299,11 @@ final class Painter {
 
     func pose(_ e: Element) -> Affine {
         let offset = swipes.offset(e)
-        return offset == 0 ? Self.pose(e, bodies) : Affine.translation(Double(offset), 0).then(Self.pose(e, bodies))
+        let pin = rowPins?.shift(for: e, at: time) ?? 0
+        var base = Self.pose(e, bodies)
+        if offset != 0 { base = Affine.translation(Double(offset), 0).then(base) }
+        if pin != 0 { base = base.then(.translation(0, Double(pin))) }
+        return base
     }
 
     private func gather(_ e: Element, into siblings: inout [Element]) {
@@ -467,7 +474,12 @@ final class Painter {
         if look.holdsBody, bodies?.hides(e) == true { return }
         let canvas = shaken(e, canvas)
         var c = canvas
-        if isCalm, look.isPlain, look.children == nil, !isGuarded, swells.isEmpty, !e.rightToLeft, canvas.t.isStraight, animations.leaves(e) {
+        if !raised, !liftedFlights.isEmpty, liftedFlights.contains(ObjectIdentifier(e)) {
+            liftedCaptures[ObjectIdentifier(e)] = (canvas, visible)
+            return
+        }
+        if !raised, DesktopFlights.hasWork, DesktopFlights.isConcealed(e) { return }
+        if isCalm, rowPins == nil, liftedFlights.isEmpty, look.isPlain, look.children == nil, !isGuarded, swells.isEmpty, !e.rightToLeft, canvas.t.isStraight, animations.leaves(e) {
             let frame = e.frame, leaf = !e.hasChildren
             c.t = canvas.t.moved(frame.origin.x.native, frame.origin.y.native)
             if look.isFrameOnly { return leaf ? () : drawChildren(e, c, visible) }
@@ -497,8 +509,10 @@ final class Painter {
         let opacity = c.alpha
         dim(e, &c)
         guard c.alpha > 0.001 else { return }
-        if turned != nil || shown != nil || swipe != nil || tab != nil || look.moves(e) {
-            let own = turned ?? pose(e, shown?.turn, frame)
+        let pinShift = rowPins?.shift(for: e, at: time)
+        if turned != nil || shown != nil || swipe != nil || tab != nil || look.moves(e) || pinShift != nil {
+            var own = turned ?? pose(e, shown?.turn, frame)
+            if let pinShift { own = own.then(.translation(0, Double(pinShift))) }
             c.t = (tab.map { own.then($0.pose.affine(e, frame)) } ?? own).then(canvas.t)
         } else {
             c.t = canvas.t.moved(frame.origin.x.native, frame.origin.y.native)
