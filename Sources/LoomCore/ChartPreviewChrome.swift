@@ -32,8 +32,13 @@ public enum ChartPreviewChrome {
     }
 
     public static func handleBitmapSize(handleSize: CGSize, padding: CGFloat, scale: CGFloat) -> (pixelWidth: Int, pixelHeight: Int, logicalWidth: CGFloat, logicalHeight: CGFloat) {
-        let width = Int(ceil((handleSize.width + 2 * padding) * scale))
-        let height = Int(ceil((handleSize.height + 2 * padding) * scale))
+        guard handleSize.width.isFinite, handleSize.height.isFinite, padding.isFinite, scale.isFinite, scale > 0 else {
+            return (0, 0, 0, 0)
+        }
+        let rawWidth = ceil((handleSize.width + 2 * padding) * scale)
+        let rawHeight = ceil((handleSize.height + 2 * padding) * scale)
+        let width = rawWidth.isFinite ? Int(min(CGFloat(Int32.max), max(0, rawWidth))) : 0
+        let height = rawHeight.isFinite ? Int(min(CGFloat(Int32.max), max(0, rawHeight))) : 0
         return (width, height, CGFloat(width) / scale, CGFloat(height) / scale)
     }
 

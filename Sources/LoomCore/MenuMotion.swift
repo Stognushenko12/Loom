@@ -129,7 +129,7 @@ package struct LoomMenuReveal: Equatable {
     }
 
     package func plan(anchor: CGPoint, shape: CGRect, duration: Double) -> Plan? {
-        guard duration > 0, shape.width > 0, shape.height > 0 else { return nil }
+        guard duration.isFinite, duration > 0, shape.width.isFinite, shape.height.isFinite, shape.width > 0, shape.height > 0 else { return nil }
         let leading = anchor.x <= shape.midX
         let upper = anchor.y <= shape.midY
         let count = frameCount(duration: duration)
@@ -140,7 +140,9 @@ package struct LoomMenuReveal: Equatable {
     }
 
     package func frameCount(duration: Double) -> Int {
-        samples.isEmpty ? max(2, Int(ceil(duration * 120)) + 1) : samples.count
+        guard samples.isEmpty else { return samples.count }
+        guard duration.isFinite, duration > 0 else { return 2 }
+        return max(2, Int(min(Double(Int32.max - 1), ceil(duration * 120))) + 1)
     }
 
     package func frame(at index: Int, count: Int, shape: CGRect, leading: Bool, upper: Bool) -> (fraction: Double, rect: CGRect, opacity: Double) {

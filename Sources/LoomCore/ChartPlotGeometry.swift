@@ -96,7 +96,8 @@ public final class ChartPlotLayout<Builder: ChartPathBuilder> {
         let hi = xStart + input.range.upperBound * span
         let xScale = size.width / max(1e-9, hi - lo)
         let window = ChartMath.visibleIndexWindow(x: data.x, range: input.range, leadingInterval: leading)
-        let columns = max(1, Int(ceil(size.width * input.scale)))
+        let rawColumns = ceil(size.width * input.scale)
+        let columns = rawColumns.isFinite && rawColumns > 0 ? max(1, Int(min(CGFloat(Int32.max), rawColumns))) : 1
 
         func mapX(_ x: Double) -> CGFloat { (x - lo) * xScale }
         func mapY(_ y: Double, _ range: ClosedRange<Double>) -> CGFloat {

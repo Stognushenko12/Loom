@@ -158,8 +158,12 @@ public struct MetalGlassForeground: Hashable {
     }
 
     public static func contentOffscreen(glassPixels r: [Double]) -> [Int] {
-        let x0 = Int(r[0].rounded(.down)) - 23, y0 = Int(r[1].rounded(.down)) - 23
-        let w = Int(r[2].rounded(.up)) + 46, h = Int(r[3].rounded(.up)) + 46
+        guard r.count >= 4, r[0].isFinite, r[1].isFinite, r[2].isFinite, r[3].isFinite else { return [0, 0, 0, 0] }
+        let limit = Double(Int32.max / 2)
+        let x0 = Int(min(limit, max(-limit, r[0].rounded(.down)))) - 23
+        let y0 = Int(min(limit, max(-limit, r[1].rounded(.down)))) - 23
+        let w = Int(min(limit, max(-limit, r[2].rounded(.up)))) + 46
+        let h = Int(min(limit, max(-limit, r[3].rounded(.up)))) + 46
         return [x0, y0, (w + 63) / 64 * 64, (h + 63) / 64 * 64]
     }
 

@@ -63,9 +63,14 @@ public struct ChartSkeletonLayout: Equatable {
     public let isDark: Bool
     public let animated: Bool
 
+    private static func roundedDimension(_ value: CGFloat) -> Int {
+        guard value.isFinite else { return 0 }
+        return Int(min(CGFloat(Int32.max), max(CGFloat(Int32.min), value.rounded())))
+    }
+
     public init(size: CGSize, seriesCount: Int, isDark: Bool, animated: Bool) {
-        width = Int(size.width.rounded())
-        height = Int(size.height.rounded())
+        width = Self.roundedDimension(size.width)
+        height = Self.roundedDimension(size.height)
         self.seriesCount = seriesCount
         self.isDark = isDark
         self.animated = animated

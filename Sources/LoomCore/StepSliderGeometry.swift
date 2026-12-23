@@ -64,7 +64,10 @@ public struct LoomStepSliderGeometry: Equatable {
 
     public var marks: Range<Int> { 0..<(per < Self.dot ? 0 : max(0, count)) }
 
-    public var titleStride: Int { per < Self.dot ? Int(min(CGFloat(max(1, count)), (Self.dot / per).rounded(.up))) : 1 }
+    public var titleStride: Int {
+        guard per.isFinite, per > 0 else { return max(1, count) }
+        return per < Self.dot ? Int(min(CGFloat(max(1, count)), (Self.dot / per).rounded(.up))) : 1
+    }
 
     public func center(_ index: Int) -> CGFloat { minX + per * CGFloat(index) }
 
@@ -75,7 +78,8 @@ public struct LoomStepSliderGeometry: Equatable {
 
     package func centerX(at position: CGFloat) -> CGFloat {
         guard count > 0 else { return minX }
-        let clamped = min(max(position, 0), CGFloat(count - 1))
+        let safe = position.isNaN ? 0 : position
+        let clamped = min(max(safe, 0), CGFloat(count - 1))
         let lower = Int(clamped.rounded(.down))
         let upper = min(lower + 1, count - 1)
         return center(lower) + (center(upper) - center(lower)) * (clamped - CGFloat(lower))

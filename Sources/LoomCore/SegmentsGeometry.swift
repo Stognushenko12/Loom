@@ -98,7 +98,9 @@ public enum LoomSegmentsGeometry {
     }
 
     public static func selectionFrame(at position: CGFloat, slots: [CGRect]) -> CGRect {
-        let clamped = min(max(position, 0), CGFloat(slots.count - 1))
+        guard !slots.isEmpty else { return .zero }
+        let safe = position.isNaN ? 0 : position
+        let clamped = min(max(safe, 0), CGFloat(slots.count - 1))
         let lower = Int(clamped.rounded(.down))
         let upper = min(lower + 1, slots.count - 1)
         let progress = clamped - CGFloat(lower)
@@ -111,8 +113,10 @@ public enum LoomSegmentsGeometry {
         let direction: CGFloat = (slots.first?.midX ?? 0) > (slots.last?.midX ?? 0) ? -1 : 1
         let centers = slots.map { $0.midX * direction }
         let position = x * direction
+        guard position.isFinite else { return position > 0 ? CGFloat(max(centers.count - 1, 0)) : 0 }
         for index in 0 ..< max(centers.count - 1, 0) where position < centers[index + 1] {
-            return CGFloat(index) + max(0, position - centers[index]) / (centers[index + 1] - centers[index])
+            let span = centers[index + 1] - centers[index]
+            return span > 0 ? CGFloat(index) + max(0, position - centers[index]) / span : CGFloat(index)
         }
         return CGFloat(max(centers.count - 1, 0))
     }
