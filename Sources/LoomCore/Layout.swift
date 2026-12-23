@@ -1168,17 +1168,17 @@ public final class LayoutEngine {
                 let h = c.storedStyle.maxHeight == .infinity ? box.height : cs.height
                 let exact = fractionalFrames && c.storedStyle.fractionalFrame
                 if let own = c.storedStyle.alignSelfValue {
-                    self.place(c, CGRect(x: origin.x + offset(Align(own, axis: 0), box.width - w, exact: exact, overflow: overflow), y: origin.y + offset(Align(own, axis: 1), box.height - h, exact: exact, overflow: overflow), width: w, height: h))
+                    self.place(c, CGRect(x: origin.x + offset(Align(own, axis: 0), inner.width - w, exact: exact, overflow: overflow), y: origin.y + offset(Align(own, axis: 1), inner.height - h, exact: exact, overflow: overflow), width: w, height: h))
                     continue
                 }
-                let availableY = box.height - h
+                let availableY = inner.height - h
                 let y: CGFloat
                 if roundX, ay == .center, availableY.isFinite, !exact {
                     y = availableY - (availableY / 2 * scale).rounded(.down) / scale
                 } else {
                     y = offset(ay, availableY, round: round, exact: exact, overflow: overflow)
                 }
-                self.place(c, CGRect(x: origin.x + offset(ax, box.width - w, round: round || roundX, exact: exact, overflow: overflow), y: origin.y + y, width: w, height: h))
+                self.place(c, CGRect(x: origin.x + offset(ax, inner.width - w, round: round || roundX, exact: exact, overflow: overflow), y: origin.y + y, width: w, height: h))
             }
         }
         return size
