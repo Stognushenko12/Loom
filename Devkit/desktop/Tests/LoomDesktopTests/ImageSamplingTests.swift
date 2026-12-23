@@ -35,4 +35,33 @@ final class ImageSamplingTests: XCTestCase {
         XCTAssertEqual(try shot(source + ".sampling(\"trilinear\")"), try shot("Rect().fill(\"#404040\").frame(width: 16, height: 16)"))
         XCTAssertNotEqual(try shot(source), try shot(source + ".sampling(\"trilinear\")"))
     }
+
+    func testNearestAtNonPowerOfTwoAndShrunkSizesHasOnlySourceColors() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try XCTUnwrap(Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAAD0lEQVR4nGNgYGD4//8/AAYBAv4CsjmuAAAAAElFTkSuQmCC")).write(to: folder.appendingPathComponent("two.png"))
+        try XCTUnwrap(Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAAfElEQVR4nO2PoQ0AMBCEfv+lr6o7QAIKCbftPkZHRDRgdkREA2ZHRDRgdkREA2ZHRDRgdkREA2ZHRDRgdkREA2ZHRDRgdkREA2ZHRDRgdkREA2ZHRDRgdkREA2ZHRDRgdkREA2ZHRDRgdkREA2ZHRDRgdkREA2ZHRDRg9gdj6/SmZrPn8AAAAABJRU5ErkJggg==")).write(to: folder.appendingPathComponent("stripes.png"))
+        try Data(#"{"two": "two.png", "stripes": "stripes.png"}"#.utf8).write(to: folder.appendingPathComponent("media.json"))
+        let cases: [(String, Int, Int, Set<UInt32>)] = [
+            ("Image(\"two\").contentMode(\"stretch\").frame(width: 90, height: 30).sampling(\"nearest\")", 90, 30, [0x000000ff, 0xffffffff]),
+            ("Media(\"two\").contentMode(\"stretch\").frame(width: 90, height: 30).sampling(\"nearest\")", 90, 30, [0x000000ff, 0xffffffff]),
+            ("Image(\"stripes\").contentMode(\"stretch\").frame(width: 30, height: 30).sampling(\"nearest\")", 30, 30, [0x000000ff, 0xffffffff]),
+        ]
+        for (index, item) in cases.enumerated() {
+            let page = folder.appendingPathComponent("case\(index).loom")
+            let picture = folder.appendingPathComponent("case\(index).png")
+            try Data("ZStack { \(item.0) }.fillWidth().fillHeight()".utf8).write(to: page)
+            let options = try Options([page.path, "--media", folder.appendingPathComponent("media.json").path,
+                                       "--size", "\(item.1)x\(item.2)", "--scale", "1", "--wait", "0", "--shot", picture.path])
+            XCTAssertTrue(try Desktop.run(Screen(options), options))
+            let decoded = try XCTUnwrap(TestPNG.decode(try Data(contentsOf: picture)))
+            var found: Set<UInt32> = []
+            for i in stride(from: 0, to: decoded.rgba.count, by: 4) {
+                let rgba = UInt32(decoded.rgba[i]) << 24 | UInt32(decoded.rgba[i + 1]) << 16 | UInt32(decoded.rgba[i + 2]) << 8 | UInt32(decoded.rgba[i + 3])
+                found.insert(rgba)
+            }
+            XCTAssertEqual(found, item.3)
+        }
+    }
 }
