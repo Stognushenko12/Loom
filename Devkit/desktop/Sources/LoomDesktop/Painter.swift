@@ -1140,7 +1140,10 @@ final class Painter {
         let y = Double(inner.minY) + dy, x = Double(inner.minX)
         if let selection, selection.element === e {
             let ink = glass.keyWindow() ? palette.colors["selection"] ?? palette.ink(.token("accent"), "accent").faded(0.3) : Ink(rgb: 0xaaaaaa)
-            for rect in type.placed(e).rects(selection.range) { c.fill(rect, ink) }
+            let rects = type.placed(e).rects(selection.range)
+            if let height = rects.map(\.height).min() {
+                c.fill(selection: rects, radius: Double(LoomSelectionShapeModel.radius(lineHeight: height)), ink)
+            }
         }
         let placed = Typesetter.Placed(content: content, block: block, align: s.textAlign, width: Double(inner.width), origin: CGPoint(x: x, y: y))
         if let path = look.path {
