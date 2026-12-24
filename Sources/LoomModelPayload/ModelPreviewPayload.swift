@@ -275,7 +275,69 @@ public struct ModelPreviewPayload: Equatable {
         return total
     }
 
-    private static func isValidName(_ name: String, maxBytes: Int) -> Bool {
+    private func exactEncodedBytes(useV2: Bool) -> Int? {
+        var total = useV2 ? 32 : 20
+        func add(_ amount: Int) -> Bool {
+            guard amount >= 0 else { return false }
+            let (next, overflow) = total.addingReportingOverflow(amount)
+            guard !overflow else { return false }
+            total = next
+            return true
+        }
+        func addMul(_ count: Int, _ stride: Int) -> Bool {
+            guard count >= 0, stride >= 0 else { return false }
+            let (product, overflow) = count.multipliedReportingOverflow(by: stride)
+            guard !overflow else { return false }
+            return add(product)
+        }
+        guard addMul(materials.count, 36) else { return nil }
+        if useV2 {
+            for material in materials where !material.name.isEmpty {
+                guard add(4), add(material.name.utf8.count) else { return nil }
+            }
+        }
+        for texture in textures {
+            guard add(8), add(texture.pixels.count) else { return nil }
+        }
+        for mesh in meshes {
+            guard add(16),
+                  add(useV2 && !mesh.name.isEmpty ? 4 + mesh.name.utf8.count : 0),
+                  addMul(mesh.positions.count, 4),
+                  addMul(mesh.normals.count, 4),
+                  addMul(mesh.texcoords.count, 4),
+                  addMul(useV2 && !mesh.jointIndices.isEmpty ? mesh.jointIndices.count : 0, 2),
+                  addMul(useV2 && !mesh.jointIndices.isEmpty ? mesh.jointWeights.count : 0, 4),
+                  addMul(useV2 && !mesh.cards.isEmpty ? mesh.cards.count : 0, 4),
+                  addMul(mesh.indices.count, 4) else {
+                return nil
+            }
+        }
+        if useV2 {
+            if let skeleton {
+                for joint in skeleton.joints {
+                    guard add(4 + joint.name.utf8.count + 4 + 26 * 4) else { return nil }
+                }
+            }
+            for clip in animations {
+                guard add(4 + clip.name.utf8.count + 12) else { return nil }
+                for track in clip.tracks {
+                    guard add(12),
+                          addMul(track.times.count, 4),
+                          addMul(track.translations.count, 4),
+                          addMul(track.rotations.count, 4),
+                          addMul(track.scales.count, 4) else {
+                        return nil
+                    }
+                }
+                for event in clip.events {
+                    guard add(8 + event.name.utf8.count) else { return nil }
+                }
+            }
+        }
+        return total
+    }
+
+    fileprivate static func isValidName(_ name: String, maxBytes: Int) -> Bool {
         let utf8 = name.utf8
         guard !utf8.isEmpty, utf8.count <= maxBytes else {
             return false
@@ -283,27 +345,88 @@ public struct ModelPreviewPayload: Equatable {
         return !utf8.contains { $0 < 32 || $0 == 47 || $0 == 92 || $0 == 127 }
     }
 
-    private static func isValidQuaternion(_ q: SIMD4<Float>) -> Bool {
-        guard q.x.isFinite, q.y.isFinite, q.z.isFinite, q.w.isFinite else {
-            return false
-        }
-        let lenSq = simd_length_squared(q)
-        return lenSq.isFinite && lenSq >= 0.96 && lenSq <= 1.04
+    @inline(__always)
+    fileprivate static func isValidUnitChannel(_ v: Float) -> Bool {
+        return v >= 0 && v <= 1
     }
 
-    private static func isValidMatrix(_ m: simd_float4x4) -> Bool {
-        let cols = [m.columns.0, m.columns.1, m.columns.2, m.columns.3]
-        for c in cols {
-            guard c.x.isFinite, c.y.isFinite, c.z.isFinite, c.w.isFinite else {
-                return false
+    @inline(__always)
+    fileprivate static func isValidQuaternion(_ q: SIMD4<Float>) -> Bool {
+        let lenSq = q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w
+        return lenSq >= 0.96 && lenSq <= 1.04
+    }
+
+    @inline(__always)
+    fileprivate static func isFiniteVec4(_ c: SIMD4<Float>) -> Bool {
+        return c.x.isFinite && c.y.isFinite && c.z.isFinite && c.w.isFinite
+    }
+
+    @inline(__always)
+    fileprivate static func isValidMatrix(_ m: simd_float4x4) -> Bool {
+        return isFiniteVec4(m.columns.0) && isFiniteVec4(m.columns.1)
+            && isFiniteVec4(m.columns.2) && isFiniteVec4(m.columns.3)
+    }
+
+    @inline(__always)
+    private static func hasJointCycles(_ joints: [Joint]) -> Bool {
+        let jointCount = joints.count
+        var visit = [UInt8](repeating: 0, count: jointCount)
+        for start in 0 ..< jointCount where visit[start] == 0 {
+            var current = start
+            var steps = 0
+            while current >= 0 {
+                if visit[current] == 1 {
+                    return true
+                }
+                if visit[current] == 2 {
+                    break
+                }
+                visit[current] = 1
+                steps += 1
+                if steps > jointCount {
+                    return true
+                }
+                let next = Int(joints[current].parentIndex)
+                if next < 0 {
+                    break
+                }
+                current = next
+            }
+            current = start
+            while current >= 0 && visit[current] == 1 {
+                visit[current] = 2
+                let next = Int(joints[current].parentIndex)
+                current = next
             }
         }
-        return true
+        return false
     }
 
     private static func allFinite(_ values: [Float]) -> Bool {
-        let largest = values.reduce(UInt32(0)) { max($0, $1.bitPattern & 0x7fff_ffff) }
-        return largest < Float.infinity.bitPattern
+        let mask: UInt32 = 0x7fff_ffff
+        let limit = Float.infinity.bitPattern
+        if #available(macOS 10.14.4, *) {
+            let span = values.span
+            var m: UInt32 = 0
+            for i in 0 ..< span.count {
+                m = max(m, span[i].bitPattern & mask)
+            }
+            return m < limit
+        }
+        let largest = values.reduce(UInt32(0)) { max($0, $1.bitPattern & mask) }
+        return largest < limit
+    }
+
+    private static func indicesInBounds(_ values: [UInt32], bound: UInt32) -> Bool {
+        if #available(macOS 10.14.4, *) {
+            let span = values.span
+            var m: UInt32 = 0
+            for i in 0 ..< span.count {
+                m = max(m, span[i])
+            }
+            return m < bound
+        }
+        return values.reduce(0, { max($0, $1) }) < bound
     }
 
     public func validate(limits: ModelPreviewLimits) throws {
@@ -339,34 +462,8 @@ public struct ModelPreviewPayload: Equatable {
                     throw ModelPreviewPayloadError.malformed
                 }
             }
-            var visit = [UInt8](repeating: 0, count: jointCount)
-            for start in 0 ..< jointCount where visit[start] == 0 {
-                var current = start
-                var steps = 0
-                while current >= 0 {
-                    if visit[current] == 1 {
-                        throw ModelPreviewPayloadError.malformed
-                    }
-                    if visit[current] == 2 {
-                        break
-                    }
-                    visit[current] = 1
-                    steps += 1
-                    guard steps <= jointCount else {
-                        throw ModelPreviewPayloadError.malformed
-                    }
-                    let next = Int(skeleton.joints[current].parentIndex)
-                    if next < 0 {
-                        break
-                    }
-                    current = next
-                }
-                current = start
-                while current >= 0 && visit[current] == 1 {
-                    visit[current] = 2
-                    let next = Int(skeleton.joints[current].parentIndex)
-                    current = next
-                }
+            if Self.hasJointCycles(skeleton.joints) {
+                throw ModelPreviewPayloadError.malformed
             }
         } else {
             jointCount = 0
@@ -403,8 +500,12 @@ public struct ModelPreviewPayload: Equatable {
 
         for material in materials {
             try validateOptionalName(material.name)
-            let values = [material.color.x, material.color.y, material.color.z, material.color.w, material.metalness, material.roughness]
-            guard values.allSatisfy({ $0.isFinite && $0 >= 0 && $0 <= 1 }) else {
+            guard Self.isValidUnitChannel(material.color.x),
+                  Self.isValidUnitChannel(material.color.y),
+                  Self.isValidUnitChannel(material.color.z),
+                  Self.isValidUnitChannel(material.color.w),
+                  Self.isValidUnitChannel(material.metalness),
+                  Self.isValidUnitChannel(material.roughness) else {
                 throw ModelPreviewPayloadError.malformed
             }
             guard material.texture >= -1, Int(material.texture) < textures.count else {
@@ -448,33 +549,59 @@ public struct ModelPreviewPayload: Equatable {
                 throw ModelPreviewPayloadError.malformed
             }
             if !mesh.jointIndices.isEmpty {
-                var base = 0
-                for _ in 0 ..< vertexCount {
-                    let j0 = Int(mesh.jointIndices[base])
-                    let j1 = Int(mesh.jointIndices[base + 1])
-                    let j2 = Int(mesh.jointIndices[base + 2])
-                    let j3 = Int(mesh.jointIndices[base + 3])
-                    guard j0 < jointCount, j1 < jointCount, j2 < jointCount, j3 < jointCount else {
-                        throw ModelPreviewPayloadError.malformed
+                if #available(macOS 10.14.4, *) {
+                    let ji = mesh.jointIndices.span
+                    let jw = mesh.jointWeights.span
+                    let jLimit = UInt16(jointCount)
+                    var base = 0
+                    for _ in 0 ..< vertexCount {
+                        let j0 = ji[base]
+                        let j1 = ji[base + 1]
+                        let j2 = ji[base + 2]
+                        let j3 = ji[base + 3]
+                        guard max(max(j0, j1), max(j2, j3)) < jLimit else {
+                            throw ModelPreviewPayloadError.malformed
+                        }
+                        let w0 = jw[base]
+                        let w1 = jw[base + 1]
+                        let w2 = jw[base + 2]
+                        let w3 = jw[base + 3]
+                        let sum = w0 + w1 + w2 + w3
+                        guard w0 >= 0, w0 <= 1.01, w1 >= 0, w1 <= 1.01,
+                              w2 >= 0, w2 <= 1.01, w3 >= 0, w3 <= 1.01,
+                              abs(sum - 1) <= 0.02 else {
+                            throw ModelPreviewPayloadError.malformed
+                        }
+                        base += 4
                     }
-                    let w0 = mesh.jointWeights[base]
-                    let w1 = mesh.jointWeights[base + 1]
-                    let w2 = mesh.jointWeights[base + 2]
-                    let w3 = mesh.jointWeights[base + 3]
-                    guard w0.isFinite, w1.isFinite, w2.isFinite, w3.isFinite,
-                          w0 >= 0, w1 >= 0, w2 >= 0, w3 >= 0,
-                          w0 <= 1.01, w1 <= 1.01, w2 <= 1.01, w3 <= 1.01 else {
-                        throw ModelPreviewPayloadError.malformed
+                } else {
+                    var base = 0
+                    for _ in 0 ..< vertexCount {
+                        let j0 = Int(mesh.jointIndices[base])
+                        let j1 = Int(mesh.jointIndices[base + 1])
+                        let j2 = Int(mesh.jointIndices[base + 2])
+                        let j3 = Int(mesh.jointIndices[base + 3])
+                        guard j0 < jointCount, j1 < jointCount, j2 < jointCount, j3 < jointCount else {
+                            throw ModelPreviewPayloadError.malformed
+                        }
+                        let w0 = mesh.jointWeights[base]
+                        let w1 = mesh.jointWeights[base + 1]
+                        let w2 = mesh.jointWeights[base + 2]
+                        let w3 = mesh.jointWeights[base + 3]
+                        guard w0.isFinite, w1.isFinite, w2.isFinite, w3.isFinite,
+                              w0 >= 0, w1 >= 0, w2 >= 0, w3 >= 0,
+                              w0 <= 1.01, w1 <= 1.01, w2 <= 1.01, w3 <= 1.01 else {
+                            throw ModelPreviewPayloadError.malformed
+                        }
+                        let sum = w0 + w1 + w2 + w3
+                        guard sum.isFinite, abs(sum - 1) <= 0.02 else {
+                            throw ModelPreviewPayloadError.malformed
+                        }
+                        base += 4
                     }
-                    let sum = w0 + w1 + w2 + w3
-                    guard sum.isFinite, abs(sum - 1) <= 0.02 else {
-                        throw ModelPreviewPayloadError.malformed
-                    }
-                    base += 4
                 }
             }
-            let bound = UInt32(vertexCount)
-            guard mesh.indices.reduce(0, { max($0, $1) }) < bound else {
+            guard Self.indicesInBounds(mesh.indices, bound: UInt32(vertexCount)) else {
                 throw ModelPreviewPayloadError.malformed
             }
         }
@@ -526,23 +653,36 @@ public struct ModelPreviewPayload: Equatable {
                     throw ModelPreviewPayloadError.malformed
                 }
                 var prev: Float = -1
+                let maxTime = clip.duration + 0.01
                 for t in track.times {
-                    guard t.isFinite, t >= 0, t <= clip.duration + 0.01, t >= prev else {
+                    guard t.isFinite, t >= 0, t <= maxTime, t >= prev else {
                         throw ModelPreviewPayloadError.malformed
                     }
                     prev = t
                 }
-                guard track.translations.allSatisfy({ $0.isFinite }), track.scales.allSatisfy({ $0.isFinite }) else {
+                guard Self.allFinite(track.translations), Self.allFinite(track.scales) else {
                     throw ModelPreviewPayloadError.malformed
                 }
                 if hasR {
-                    var offset = 0
-                    for _ in 0 ..< kCount {
-                        let q = SIMD4<Float>(track.rotations[offset], track.rotations[offset + 1], track.rotations[offset + 2], track.rotations[offset + 3])
-                        guard Self.isValidQuaternion(q) else {
-                            throw ModelPreviewPayloadError.malformed
+                    if #available(macOS 10.14.4, *) {
+                        let r = track.rotations.span
+                        var offset = 0
+                        for _ in 0 ..< kCount {
+                            let q = SIMD4<Float>(r[offset], r[offset + 1], r[offset + 2], r[offset + 3])
+                            guard Self.isValidQuaternion(q) else {
+                                throw ModelPreviewPayloadError.malformed
+                            }
+                            offset += 4
                         }
-                        offset += 4
+                    } else {
+                        var offset = 0
+                        for _ in 0 ..< kCount {
+                            let q = SIMD4<Float>(track.rotations[offset], track.rotations[offset + 1], track.rotations[offset + 2], track.rotations[offset + 3])
+                            guard Self.isValidQuaternion(q) else {
+                                throw ModelPreviewPayloadError.malformed
+                            }
+                            offset += 4
+                        }
                     }
                 }
             }
@@ -555,8 +695,359 @@ public struct ModelPreviewPayload: Equatable {
         }
     }
 
+    @available(macOS 10.14.4, *)
+    @inline(__always)
+    private static func putU32(_ out: inout MutableSpan<UInt8>, _ offset: inout Int, _ value: UInt32) {
+        out[offset + 3] = UInt8(truncatingIfNeeded: value >> 24)
+        out[offset + 2] = UInt8(truncatingIfNeeded: value >> 16)
+        out[offset + 1] = UInt8(truncatingIfNeeded: value >> 8)
+        out[offset] = UInt8(truncatingIfNeeded: value)
+        offset += 4
+    }
+
+    @available(macOS 10.14.4, *)
+    @inline(__always)
+    private static func putFloat(_ out: inout MutableSpan<UInt8>, _ offset: inout Int, _ value: Float) {
+        putU32(&out, &offset, value.bitPattern)
+    }
+
+    @available(macOS 10.14.4, *)
+    @inline(__always)
+    private static func putFloats(_ out: inout MutableSpan<UInt8>, _ offset: inout Int, _ values: [Float]) {
+        let src = values.span
+        let count = src.count
+        guard count > 0 else { return }
+        var i = 0
+        var o = offset
+        while i + 8 <= count {
+            let chunk = src.extracting(i..<(i + 8))
+            let w7 = chunk[7].bitPattern
+            out[o + 31] = UInt8(truncatingIfNeeded: w7 >> 24)
+            let w0 = chunk[0].bitPattern
+            out[o] = UInt8(truncatingIfNeeded: w0)
+            out[o + 1] = UInt8(truncatingIfNeeded: w0 >> 8)
+            out[o + 2] = UInt8(truncatingIfNeeded: w0 >> 16)
+            out[o + 3] = UInt8(truncatingIfNeeded: w0 >> 24)
+            let w1 = chunk[1].bitPattern
+            out[o + 4] = UInt8(truncatingIfNeeded: w1)
+            out[o + 5] = UInt8(truncatingIfNeeded: w1 >> 8)
+            out[o + 6] = UInt8(truncatingIfNeeded: w1 >> 16)
+            out[o + 7] = UInt8(truncatingIfNeeded: w1 >> 24)
+            let w2 = chunk[2].bitPattern
+            out[o + 8] = UInt8(truncatingIfNeeded: w2)
+            out[o + 9] = UInt8(truncatingIfNeeded: w2 >> 8)
+            out[o + 10] = UInt8(truncatingIfNeeded: w2 >> 16)
+            out[o + 11] = UInt8(truncatingIfNeeded: w2 >> 24)
+            let w3 = chunk[3].bitPattern
+            out[o + 12] = UInt8(truncatingIfNeeded: w3)
+            out[o + 13] = UInt8(truncatingIfNeeded: w3 >> 8)
+            out[o + 14] = UInt8(truncatingIfNeeded: w3 >> 16)
+            out[o + 15] = UInt8(truncatingIfNeeded: w3 >> 24)
+            let w4 = chunk[4].bitPattern
+            out[o + 16] = UInt8(truncatingIfNeeded: w4)
+            out[o + 17] = UInt8(truncatingIfNeeded: w4 >> 8)
+            out[o + 18] = UInt8(truncatingIfNeeded: w4 >> 16)
+            out[o + 19] = UInt8(truncatingIfNeeded: w4 >> 24)
+            let w5 = chunk[5].bitPattern
+            out[o + 20] = UInt8(truncatingIfNeeded: w5)
+            out[o + 21] = UInt8(truncatingIfNeeded: w5 >> 8)
+            out[o + 22] = UInt8(truncatingIfNeeded: w5 >> 16)
+            out[o + 23] = UInt8(truncatingIfNeeded: w5 >> 24)
+            let w6 = chunk[6].bitPattern
+            out[o + 24] = UInt8(truncatingIfNeeded: w6)
+            out[o + 25] = UInt8(truncatingIfNeeded: w6 >> 8)
+            out[o + 26] = UInt8(truncatingIfNeeded: w6 >> 16)
+            out[o + 27] = UInt8(truncatingIfNeeded: w6 >> 24)
+            out[o + 28] = UInt8(truncatingIfNeeded: w7)
+            out[o + 29] = UInt8(truncatingIfNeeded: w7 >> 8)
+            out[o + 30] = UInt8(truncatingIfNeeded: w7 >> 16)
+            o += 32
+            i += 8
+        }
+        while i < count {
+            let w = src[i].bitPattern
+            out[o + 3] = UInt8(truncatingIfNeeded: w >> 24)
+            out[o] = UInt8(truncatingIfNeeded: w)
+            out[o + 1] = UInt8(truncatingIfNeeded: w >> 8)
+            out[o + 2] = UInt8(truncatingIfNeeded: w >> 16)
+            o += 4
+            i += 1
+        }
+        offset = o
+    }
+
+    @available(macOS 10.14.4, *)
+    @inline(__always)
+    private static func putU32s(_ out: inout MutableSpan<UInt8>, _ offset: inout Int, _ values: [UInt32]) {
+        let src = values.span
+        let count = src.count
+        guard count > 0 else { return }
+        var i = 0
+        var o = offset
+        while i + 8 <= count {
+            let chunk = src.extracting(i..<(i + 8))
+            let w7 = chunk[7]
+            out[o + 31] = UInt8(truncatingIfNeeded: w7 >> 24)
+            let w0 = chunk[0]
+            out[o] = UInt8(truncatingIfNeeded: w0)
+            out[o + 1] = UInt8(truncatingIfNeeded: w0 >> 8)
+            out[o + 2] = UInt8(truncatingIfNeeded: w0 >> 16)
+            out[o + 3] = UInt8(truncatingIfNeeded: w0 >> 24)
+            let w1 = chunk[1]
+            out[o + 4] = UInt8(truncatingIfNeeded: w1)
+            out[o + 5] = UInt8(truncatingIfNeeded: w1 >> 8)
+            out[o + 6] = UInt8(truncatingIfNeeded: w1 >> 16)
+            out[o + 7] = UInt8(truncatingIfNeeded: w1 >> 24)
+            let w2 = chunk[2]
+            out[o + 8] = UInt8(truncatingIfNeeded: w2)
+            out[o + 9] = UInt8(truncatingIfNeeded: w2 >> 8)
+            out[o + 10] = UInt8(truncatingIfNeeded: w2 >> 16)
+            out[o + 11] = UInt8(truncatingIfNeeded: w2 >> 24)
+            let w3 = chunk[3]
+            out[o + 12] = UInt8(truncatingIfNeeded: w3)
+            out[o + 13] = UInt8(truncatingIfNeeded: w3 >> 8)
+            out[o + 14] = UInt8(truncatingIfNeeded: w3 >> 16)
+            out[o + 15] = UInt8(truncatingIfNeeded: w3 >> 24)
+            let w4 = chunk[4]
+            out[o + 16] = UInt8(truncatingIfNeeded: w4)
+            out[o + 17] = UInt8(truncatingIfNeeded: w4 >> 8)
+            out[o + 18] = UInt8(truncatingIfNeeded: w4 >> 16)
+            out[o + 19] = UInt8(truncatingIfNeeded: w4 >> 24)
+            let w5 = chunk[5]
+            out[o + 20] = UInt8(truncatingIfNeeded: w5)
+            out[o + 21] = UInt8(truncatingIfNeeded: w5 >> 8)
+            out[o + 22] = UInt8(truncatingIfNeeded: w5 >> 16)
+            out[o + 23] = UInt8(truncatingIfNeeded: w5 >> 24)
+            let w6 = chunk[6]
+            out[o + 24] = UInt8(truncatingIfNeeded: w6)
+            out[o + 25] = UInt8(truncatingIfNeeded: w6 >> 8)
+            out[o + 26] = UInt8(truncatingIfNeeded: w6 >> 16)
+            out[o + 27] = UInt8(truncatingIfNeeded: w6 >> 24)
+            out[o + 28] = UInt8(truncatingIfNeeded: w7)
+            out[o + 29] = UInt8(truncatingIfNeeded: w7 >> 8)
+            out[o + 30] = UInt8(truncatingIfNeeded: w7 >> 16)
+            o += 32
+            i += 8
+        }
+        while i < count {
+            let w = src[i]
+            out[o + 3] = UInt8(truncatingIfNeeded: w >> 24)
+            out[o] = UInt8(truncatingIfNeeded: w)
+            out[o + 1] = UInt8(truncatingIfNeeded: w >> 8)
+            out[o + 2] = UInt8(truncatingIfNeeded: w >> 16)
+            o += 4
+            i += 1
+        }
+        offset = o
+    }
+
+    @available(macOS 10.14.4, *)
+    @inline(__always)
+    private static func putU16s(_ out: inout MutableSpan<UInt8>, _ offset: inout Int, _ values: [UInt16]) {
+        let src = values.span
+        let count = src.count
+        guard count > 0 else { return }
+        var i = 0
+        var o = offset
+        while i + 8 <= count {
+            let chunk = src.extracting(i..<(i + 8))
+            let w7 = chunk[7]
+            out[o + 15] = UInt8(truncatingIfNeeded: w7 >> 8)
+            let w0 = chunk[0]
+            out[o] = UInt8(truncatingIfNeeded: w0)
+            out[o + 1] = UInt8(truncatingIfNeeded: w0 >> 8)
+            let w1 = chunk[1]
+            out[o + 2] = UInt8(truncatingIfNeeded: w1)
+            out[o + 3] = UInt8(truncatingIfNeeded: w1 >> 8)
+            let w2 = chunk[2]
+            out[o + 4] = UInt8(truncatingIfNeeded: w2)
+            out[o + 5] = UInt8(truncatingIfNeeded: w2 >> 8)
+            let w3 = chunk[3]
+            out[o + 6] = UInt8(truncatingIfNeeded: w3)
+            out[o + 7] = UInt8(truncatingIfNeeded: w3 >> 8)
+            let w4 = chunk[4]
+            out[o + 8] = UInt8(truncatingIfNeeded: w4)
+            out[o + 9] = UInt8(truncatingIfNeeded: w4 >> 8)
+            let w5 = chunk[5]
+            out[o + 10] = UInt8(truncatingIfNeeded: w5)
+            out[o + 11] = UInt8(truncatingIfNeeded: w5 >> 8)
+            let w6 = chunk[6]
+            out[o + 12] = UInt8(truncatingIfNeeded: w6)
+            out[o + 13] = UInt8(truncatingIfNeeded: w6 >> 8)
+            out[o + 14] = UInt8(truncatingIfNeeded: w7)
+            o += 16
+            i += 8
+        }
+        while i < count {
+            let w = src[i]
+            out[o + 1] = UInt8(truncatingIfNeeded: w >> 8)
+            out[o] = UInt8(truncatingIfNeeded: w)
+            o += 2
+            i += 1
+        }
+        offset = o
+    }
+
+    @available(macOS 10.14.4, *)
+    @inline(__always)
+    private static func putString(_ out: inout MutableSpan<UInt8>, _ offset: inout Int, _ value: String) {
+        let utf8 = value.utf8
+        putU32(&out, &offset, UInt32(utf8.count))
+        var o = offset
+        for byte in utf8 {
+            out[o] = byte
+            o += 1
+        }
+        offset = o
+    }
+
+    @available(macOS 10.14.4, *)
+    @inline(__always)
+    private static func putBytes(_ out: inout MutableSpan<UInt8>, _ offset: inout Int, _ bytes: Data) {
+        let src = bytes.span
+        let count = src.count
+        guard count > 0 else { return }
+        var i = 0
+        var o = offset
+        while i + 8 <= count {
+            let chunk = src.extracting(i..<(i + 8))
+            out[o + 7] = chunk[7]
+            out[o] = chunk[0]
+            out[o + 1] = chunk[1]
+            out[o + 2] = chunk[2]
+            out[o + 3] = chunk[3]
+            out[o + 4] = chunk[4]
+            out[o + 5] = chunk[5]
+            out[o + 6] = chunk[6]
+            o += 8
+            i += 8
+        }
+        while i < count {
+            out[o] = src[i]
+            o += 1
+            i += 1
+        }
+        offset = o
+    }
+
     public func encoded(forceVersion2: Bool = false) -> Data {
         let useV2 = forceVersion2 || requiresVersion2
+        if #available(macOS 10.14.4, *), let totalBytes = exactEncodedBytes(useV2: useV2) {
+            var data = Data(count: totalBytes)
+            var out = data.mutableSpan
+            var offset = 0
+            Self.putU32(&out, &offset, ModelPreviewPayload.magic)
+            Self.putU32(&out, &offset, useV2 ? ModelPreviewPayload.versionSkinned : ModelPreviewPayload.version)
+            Self.putU32(&out, &offset, UInt32(materials.count))
+            Self.putU32(&out, &offset, UInt32(textures.count))
+            Self.putU32(&out, &offset, UInt32(meshes.count))
+            if useV2 {
+                Self.putU32(&out, &offset, UInt32(skeleton?.joints.count ?? 0))
+                Self.putU32(&out, &offset, UInt32(animations.count))
+                Self.putU32(&out, &offset, 0)
+            }
+            for material in materials {
+                Self.putFloat(&out, &offset, material.color.x)
+                Self.putFloat(&out, &offset, material.color.y)
+                Self.putFloat(&out, &offset, material.color.z)
+                Self.putFloat(&out, &offset, material.color.w)
+                Self.putFloat(&out, &offset, material.metalness)
+                Self.putFloat(&out, &offset, material.roughness)
+                Self.putU32(&out, &offset, UInt32(bitPattern: material.texture))
+                Self.putU32(&out, &offset, material.lighting.rawValue)
+                let named = useV2 && !material.name.isEmpty
+                Self.putU32(&out, &offset, (material.isDoubleSided ? ModelPreviewPayload.doubleSidedFlag : 0) | (named ? ModelPreviewPayload.namedFlag : 0))
+                if named { Self.putString(&out, &offset, material.name) }
+            }
+            for texture in textures {
+                Self.putU32(&out, &offset, UInt32(texture.width))
+                Self.putU32(&out, &offset, UInt32(texture.height))
+                Self.putBytes(&out, &offset, texture.pixels)
+            }
+            for mesh in meshes {
+                var flags: UInt32 = 0
+                if !mesh.normals.isEmpty { flags |= ModelPreviewPayload.normalsFlag }
+                if !mesh.texcoords.isEmpty { flags |= ModelPreviewPayload.texcoordsFlag }
+                if useV2 && !mesh.jointIndices.isEmpty { flags |= ModelPreviewPayload.skinFlag }
+                if useV2 && !mesh.name.isEmpty { flags |= ModelPreviewPayload.meshNamedFlag }
+                if useV2 && !mesh.cards.isEmpty { flags |= ModelPreviewPayload.cardsFlag }
+                Self.putU32(&out, &offset, UInt32(mesh.vertexCount))
+                Self.putU32(&out, &offset, UInt32(mesh.triangleCount))
+                Self.putU32(&out, &offset, flags)
+                Self.putU32(&out, &offset, UInt32(bitPattern: mesh.material))
+                if useV2 && !mesh.name.isEmpty { Self.putString(&out, &offset, mesh.name) }
+                Self.putFloats(&out, &offset, mesh.positions)
+                if !mesh.normals.isEmpty { Self.putFloats(&out, &offset, mesh.normals) }
+                if !mesh.texcoords.isEmpty { Self.putFloats(&out, &offset, mesh.texcoords) }
+                if useV2 && !mesh.jointIndices.isEmpty {
+                    Self.putU16s(&out, &offset, mesh.jointIndices)
+                    Self.putFloats(&out, &offset, mesh.jointWeights)
+                }
+                if useV2 && !mesh.cards.isEmpty { Self.putFloats(&out, &offset, mesh.cards) }
+                Self.putU32s(&out, &offset, mesh.indices)
+            }
+            if useV2 {
+                if let skeleton {
+                    for joint in skeleton.joints {
+                        Self.putString(&out, &offset, joint.name)
+                        Self.putU32(&out, &offset, UInt32(bitPattern: joint.parentIndex))
+                        let m = joint.inverseBindMatrix
+                        Self.putFloat(&out, &offset, joint.bindTranslation.x)
+                        Self.putFloat(&out, &offset, joint.bindTranslation.y)
+                        Self.putFloat(&out, &offset, joint.bindTranslation.z)
+                        Self.putFloat(&out, &offset, joint.bindRotation.x)
+                        Self.putFloat(&out, &offset, joint.bindRotation.y)
+                        Self.putFloat(&out, &offset, joint.bindRotation.z)
+                        Self.putFloat(&out, &offset, joint.bindRotation.w)
+                        Self.putFloat(&out, &offset, joint.bindScale.x)
+                        Self.putFloat(&out, &offset, joint.bindScale.y)
+                        Self.putFloat(&out, &offset, joint.bindScale.z)
+                        Self.putFloat(&out, &offset, m.columns.0.x)
+                        Self.putFloat(&out, &offset, m.columns.0.y)
+                        Self.putFloat(&out, &offset, m.columns.0.z)
+                        Self.putFloat(&out, &offset, m.columns.0.w)
+                        Self.putFloat(&out, &offset, m.columns.1.x)
+                        Self.putFloat(&out, &offset, m.columns.1.y)
+                        Self.putFloat(&out, &offset, m.columns.1.z)
+                        Self.putFloat(&out, &offset, m.columns.1.w)
+                        Self.putFloat(&out, &offset, m.columns.2.x)
+                        Self.putFloat(&out, &offset, m.columns.2.y)
+                        Self.putFloat(&out, &offset, m.columns.2.z)
+                        Self.putFloat(&out, &offset, m.columns.2.w)
+                        Self.putFloat(&out, &offset, m.columns.3.x)
+                        Self.putFloat(&out, &offset, m.columns.3.y)
+                        Self.putFloat(&out, &offset, m.columns.3.z)
+                        Self.putFloat(&out, &offset, m.columns.3.w)
+                    }
+                }
+                for clip in animations {
+                    Self.putString(&out, &offset, clip.name)
+                    Self.putU32(&out, &offset, clip.duration.bitPattern)
+                    Self.putU32(&out, &offset, UInt32(clip.tracks.count))
+                    Self.putU32(&out, &offset, UInt32(clip.events.count))
+                    for track in clip.tracks {
+                        var flags: UInt32 = 0
+                        if !track.translations.isEmpty { flags |= ModelPreviewPayload.trackTranslationFlag }
+                        if !track.rotations.isEmpty { flags |= ModelPreviewPayload.trackRotationFlag }
+                        if !track.scales.isEmpty { flags |= ModelPreviewPayload.trackScaleFlag }
+                        Self.putU32(&out, &offset, track.jointIndex)
+                        Self.putU32(&out, &offset, UInt32(track.times.count))
+                        Self.putU32(&out, &offset, flags)
+                        Self.putFloats(&out, &offset, track.times)
+                        if !track.translations.isEmpty { Self.putFloats(&out, &offset, track.translations) }
+                        if !track.rotations.isEmpty { Self.putFloats(&out, &offset, track.rotations) }
+                        if !track.scales.isEmpty { Self.putFloats(&out, &offset, track.scales) }
+                    }
+                    for event in clip.events {
+                        Self.putU32(&out, &offset, event.time.bitPattern)
+                        Self.putString(&out, &offset, event.name)
+                    }
+                }
+            }
+            precondition(offset == totalBytes)
+            return data
+        }
+
         var writer = ModelPreviewWriter()
         writer.u32(ModelPreviewPayload.magic)
         writer.u32(useV2 ? ModelPreviewPayload.versionSkinned : ModelPreviewPayload.version)
@@ -710,21 +1201,33 @@ public struct ModelPreviewPayload: Equatable {
             throw ModelPreviewPayloadError.malformed
         }
 
+        var deferredMalformed = false
+
         var materials: [Material] = []
         materials.reserveCapacity(materialCount)
+        let allowedMaterialFlags: UInt32 = isV2 ? (doubleSidedFlag | namedFlag) : doubleSidedFlag
         for _ in 0 ..< materialCount {
-            let values = try reader.floats(count: 6)
+            let r = try reader.float()
+            let g = try reader.float()
+            let b = try reader.float()
+            let a = try reader.float()
+            let metalness = try reader.float()
+            let roughness = try reader.float()
             let texture = Int32(bitPattern: try reader.u32())
             guard texture >= -1, Int(texture) < textureCount,
                   let lighting = Lighting(rawValue: try reader.u32()) else {
                 throw ModelPreviewPayloadError.malformed
             }
             let flags = try reader.u32()
-            guard flags & ~(isV2 ? doubleSidedFlag | namedFlag : doubleSidedFlag) == 0 else {
+            guard flags & ~allowedMaterialFlags == 0 else {
                 throw ModelPreviewPayloadError.malformed
             }
             let name = flags & namedFlag != 0 ? try reader.string(maxBytes: limits.maxNameBytes) : ""
-            materials.append(Material(color: SIMD4(values[0], values[1], values[2], values[3]), metalness: values[4], roughness: values[5], texture: texture, lighting: lighting, isDoubleSided: flags & doubleSidedFlag != 0, name: name))
+            if !isValidUnitChannel(r) || !isValidUnitChannel(g) || !isValidUnitChannel(b)
+                || !isValidUnitChannel(a) || !isValidUnitChannel(metalness) || !isValidUnitChannel(roughness) {
+                deferredMalformed = true
+            }
+            materials.append(Material(color: SIMD4(r, g, b, a), metalness: metalness, roughness: roughness, texture: texture, lighting: lighting, isDoubleSided: flags & doubleSidedFlag != 0, name: name))
         }
 
         var textures: [Texture] = []
@@ -780,14 +1283,13 @@ public struct ModelPreviewPayload: Equatable {
             }
             vertices = nextVertices
             triangles = nextTriangles
-            let positions = try reader.floats(count: vertexCount * 3)
-            let normals = flags & normalsFlag != 0 ? try reader.floats(count: vertexCount * 3) : []
-            let texcoords = flags & texcoordsFlag != 0 ? try reader.floats(count: vertexCount * 2) : []
-            let jointIndices = hasSkin ? try reader.u16s(count: vertexCount * 4) : []
-            let jointWeights = hasSkin ? try reader.floats(count: vertexCount * 4) : []
-            let cards = flags & cardsFlag != 0 ? try reader.floats(count: vertexCount * 2) : []
-            for c in cards where !(abs(c) <= maxCardOffset) { throw ModelPreviewPayloadError.malformed }
-            let indices = try reader.indices(count: triangleCount * 3)
+            let positions = try reader.finiteFloats(count: vertexCount * 3, malformed: &deferredMalformed)
+            let normals = flags & normalsFlag != 0 ? try reader.finiteFloats(count: vertexCount * 3, malformed: &deferredMalformed) : []
+            let texcoords = flags & texcoordsFlag != 0 ? try reader.finiteFloats(count: vertexCount * 2, malformed: &deferredMalformed) : []
+            let jointIndices = hasSkin ? try reader.boundedU16s(count: vertexCount * 4, bound: jointCount, malformed: &deferredMalformed) : []
+            let jointWeights = hasSkin ? try reader.skinWeights(vertexCount: vertexCount, malformed: &deferredMalformed) : []
+            let cards = flags & cardsFlag != 0 ? try reader.boundedCards(count: vertexCount * 2) : []
+            let indices = try reader.boundedIndices(count: triangleCount * 3, bound: UInt32(vertexCount), malformed: &deferredMalformed)
             meshes.append(Mesh(
                 positions: positions,
                 normals: normals,
@@ -813,33 +1315,41 @@ public struct ModelPreviewPayload: Equatable {
                     guard parentIndex >= -1, Int(parentIndex) < jointCount else {
                         throw ModelPreviewPayloadError.malformed
                     }
-                    let floats = try reader.floats(count: 26)
-                    let invBind = simd_float4x4(columns: (
-                        SIMD4(floats[10], floats[11], floats[12], floats[13]),
-                        SIMD4(floats[14], floats[15], floats[16], floats[17]),
-                        SIMD4(floats[18], floats[19], floats[20], floats[21]),
-                        SIMD4(floats[22], floats[23], floats[24], floats[25])
-                    ))
+                    let (bindT, bindR, bindS, invBind) = try reader.jointTransform()
+                    if !isValidName(name, maxBytes: limits.maxNameBytes)
+                        || !bindT.x.isFinite || !bindT.y.isFinite || !bindT.z.isFinite
+                        || !bindS.x.isFinite || !bindS.y.isFinite || !bindS.z.isFinite
+                        || !isValidQuaternion(bindR)
+                        || !isValidMatrix(invBind) {
+                        deferredMalformed = true
+                    }
                     joints.append(Joint(
                         name: name,
                         parentIndex: parentIndex,
-                        bindTranslation: SIMD3(floats[0], floats[1], floats[2]),
-                        bindRotation: SIMD4(floats[3], floats[4], floats[5], floats[6]),
-                        bindScale: SIMD3(floats[7], floats[8], floats[9]),
+                        bindTranslation: bindT,
+                        bindRotation: bindR,
+                        bindScale: bindS,
                         inverseBindMatrix: invBind
                     ))
+                }
+                if !deferredMalformed && hasJointCycles(joints) {
+                    deferredMalformed = true
                 }
                 skeleton = Skeleton(joints: joints)
             }
             if clipCount > 0 {
                 animations.reserveCapacity(clipCount)
                 var totalKeyframes = 0
+                var clipNames = Set<String>(minimumCapacity: clipCount)
                 let allowedTrackFlags = trackTranslationFlag | trackRotationFlag | trackScaleFlag
                 for _ in 0 ..< clipCount {
                     let name = try reader.string(maxBytes: limits.maxNameBytes)
                     let duration = Float(bitPattern: try reader.u32())
                     guard duration.isFinite, duration >= 0, duration <= limits.maxAnimationDuration else {
                         throw ModelPreviewPayloadError.malformed
+                    }
+                    if !isValidName(name, maxBytes: limits.maxNameBytes) || !clipNames.insert(name).inserted {
+                        deferredMalformed = true
                     }
                     let trackCount = Int(try reader.u32())
                     let eventCount = Int(try reader.u32())
@@ -849,14 +1359,22 @@ public struct ModelPreviewPayload: Equatable {
                     guard reader.canFit(sections: [(trackCount, 16), (eventCount, 9)]) else {
                         throw ModelPreviewPayloadError.malformed
                     }
+                    var seenJoint = [Bool](repeating: false, count: jointCount)
                     var tracks: [AnimationTrack] = []
                     tracks.reserveCapacity(trackCount)
+                    let maxTime = duration + 0.01
                     for _ in 0 ..< trackCount {
                         let jointIndex = try reader.u32()
                         let keyframeCount = Int(try reader.u32())
                         let flags = try reader.u32()
                         guard jointIndex < UInt32(jointCount), flags != 0, flags & ~allowedTrackFlags == 0 else {
                             throw ModelPreviewPayloadError.malformed
+                        }
+                        let ji = Int(jointIndex)
+                        if seenJoint[ji] {
+                            deferredMalformed = true
+                        } else {
+                            seenJoint[ji] = true
                         }
                         guard keyframeCount >= 1 else {
                             throw ModelPreviewPayloadError.malformed
@@ -874,10 +1392,10 @@ public struct ModelPreviewPayload: Equatable {
                         guard reader.canFit(count: keyframeCount, minBytesPerItem: keyframeStride) else {
                             throw ModelPreviewPayloadError.malformed
                         }
-                        let times = try reader.floats(count: keyframeCount)
-                        let translations = flags & trackTranslationFlag != 0 ? try reader.floats(count: keyframeCount * 3) : []
-                        let rotations = flags & trackRotationFlag != 0 ? try reader.floats(count: keyframeCount * 4) : []
-                        let scales = flags & trackScaleFlag != 0 ? try reader.floats(count: keyframeCount * 3) : []
+                        let times = try reader.monotonicTimes(count: keyframeCount, maxTime: maxTime, malformed: &deferredMalformed)
+                        let translations = flags & trackTranslationFlag != 0 ? try reader.finiteFloats(count: keyframeCount * 3, malformed: &deferredMalformed) : []
+                        let rotations = flags & trackRotationFlag != 0 ? try reader.quaternions(keyframeCount: keyframeCount, malformed: &deferredMalformed) : []
+                        let scales = flags & trackScaleFlag != 0 ? try reader.finiteFloats(count: keyframeCount * 3, malformed: &deferredMalformed) : []
                         tracks.append(AnimationTrack(
                             jointIndex: jointIndex,
                             times: times,
@@ -891,6 +1409,9 @@ public struct ModelPreviewPayload: Equatable {
                     for _ in 0 ..< eventCount {
                         let time = Float(bitPattern: try reader.u32())
                         let eventName = try reader.string(maxBytes: limits.maxNameBytes)
+                        if !isValidName(eventName, maxBytes: limits.maxNameBytes) || !time.isFinite || time < 0 || time > maxTime {
+                            deferredMalformed = true
+                        }
                         events.append(AnimationEvent(time: time, name: eventName))
                     }
                     animations.append(AnimationClip(name: name, duration: duration, tracks: tracks, events: events))
@@ -901,15 +1422,16 @@ public struct ModelPreviewPayload: Equatable {
         guard reader.isAtEnd else {
             throw ModelPreviewPayloadError.malformed
         }
-        let payload = ModelPreviewPayload(
+        guard !deferredMalformed else {
+            throw ModelPreviewPayloadError.malformed
+        }
+        return ModelPreviewPayload(
             meshes: meshes,
             materials: materials,
             textures: textures,
             skeleton: skeleton,
             animations: animations
         )
-        try payload.validate(limits: limits)
-        return payload
     }
 }
 
@@ -1001,6 +1523,10 @@ private struct ModelPreviewReader {
         return LoomWireBytes.word(data, at: range.lowerBound, as: UInt32.self)
     }
 
+    mutating func float() throws -> Float {
+        return Float(bitPattern: try u32())
+    }
+
     mutating func bytes(count: Int) throws -> Data {
         let range = try take(count)
         return Data(data[range])
@@ -1019,18 +1545,322 @@ private struct ModelPreviewReader {
         return text
     }
 
-    mutating func u16s(count: Int) throws -> [UInt16] {
+    mutating func jointTransform() throws -> (SIMD3<Float>, SIMD4<Float>, SIMD3<Float>, simd_float4x4) {
+        let range = try take(26 * 4)
+        if #available(macOS 10.14.4, *) {
+            let start = range.lowerBound - data.startIndex
+            let s = data.span.extracting(start..<(start + 104))
+            @inline(__always) func f(_ idx: Int) -> Float {
+                Float(bitPattern: LoomWireBytes.u32(s, at: idx * 4))
+            }
+            let bindT = SIMD3(f(0), f(1), f(2))
+            let bindR = SIMD4(f(3), f(4), f(5), f(6))
+            let bindS = SIMD3(f(7), f(8), f(9))
+            let invBind = simd_float4x4(columns: (
+                SIMD4(f(10), f(11), f(12), f(13)),
+                SIMD4(f(14), f(15), f(16), f(17)),
+                SIMD4(f(18), f(19), f(20), f(21)),
+                SIMD4(f(22), f(23), f(24), f(25))
+            ))
+            return (bindT, bindR, bindS, invBind)
+        }
+        let floats = LoomWireBytes.floats(data, in: range)
+        let invBind = simd_float4x4(columns: (
+            SIMD4(floats[10], floats[11], floats[12], floats[13]),
+            SIMD4(floats[14], floats[15], floats[16], floats[17]),
+            SIMD4(floats[18], floats[19], floats[20], floats[21]),
+            SIMD4(floats[22], floats[23], floats[24], floats[25])
+        ))
+        return (
+            SIMD3(floats[0], floats[1], floats[2]),
+            SIMD4(floats[3], floats[4], floats[5], floats[6]),
+            SIMD3(floats[7], floats[8], floats[9]),
+            invBind
+        )
+    }
+
+    mutating func finiteFloats(count: Int, malformed: inout Bool) throws -> [Float] {
+        let range = try take(try byteCount(count, 4))
+        if count == 0 { return [] }
+        let mask: UInt32 = 0x7fff_ffff
+        let inf = Float.infinity.bitPattern
+        if #available(macOS 10.14.4, *) {
+            let start = range.lowerBound - data.startIndex
+            let bytes = data.span.extracting(start..<(start + range.count))
+            var result = ContiguousArray<Float>(repeating: 0, count: count)
+            var target = result.mutableSpan
+            var m0: UInt32 = 0
+            var m1: UInt32 = 0
+            var index = 0
+            while index + 8 <= target.count {
+                let src = bytes.extracting((index * 4)..<((index + 8) * 4))
+                let w7 = LoomWireBytes.u32(src, at: 28); m1 = max(m1, w7 & mask); target[index + 7] = Float(bitPattern: w7)
+                let w6 = LoomWireBytes.u32(src, at: 24); m0 = max(m0, w6 & mask); target[index + 6] = Float(bitPattern: w6)
+                let w5 = LoomWireBytes.u32(src, at: 20); m1 = max(m1, w5 & mask); target[index + 5] = Float(bitPattern: w5)
+                let w4 = LoomWireBytes.u32(src, at: 16); m0 = max(m0, w4 & mask); target[index + 4] = Float(bitPattern: w4)
+                let w3 = LoomWireBytes.u32(src, at: 12); m1 = max(m1, w3 & mask); target[index + 3] = Float(bitPattern: w3)
+                let w2 = LoomWireBytes.u32(src, at: 8);  m0 = max(m0, w2 & mask); target[index + 2] = Float(bitPattern: w2)
+                let w1 = LoomWireBytes.u32(src, at: 4);  m1 = max(m1, w1 & mask); target[index + 1] = Float(bitPattern: w1)
+                let w0 = LoomWireBytes.u32(src, at: 0);  m0 = max(m0, w0 & mask); target[index] = Float(bitPattern: w0)
+                index += 8
+            }
+            var m = max(m0, m1)
+            while index < target.count {
+                let w = LoomWireBytes.u32(bytes, at: index * 4)
+                m = max(m, w & mask)
+                target[index] = Float(bitPattern: w)
+                index += 1
+            }
+            if m >= inf { malformed = true }
+            return Array(result)
+        }
+        let values = LoomWireBytes.floats(data, in: range)
+        if values.reduce(UInt32(0), { max($0, $1.bitPattern & mask) }) >= inf { malformed = true }
+        return values
+    }
+
+    mutating func boundedIndices(count: Int, bound: UInt32, malformed: inout Bool) throws -> [UInt32] {
+        let range = try take(try byteCount(count, 4))
+        if count == 0 { return [] }
+        if #available(macOS 10.14.4, *) {
+            let start = range.lowerBound - data.startIndex
+            let bytes = data.span.extracting(start..<(start + range.count))
+            var result = ContiguousArray<UInt32>(repeating: 0, count: count)
+            var target = result.mutableSpan
+            var m0: UInt32 = 0
+            var m1: UInt32 = 0
+            var index = 0
+            while index + 8 <= target.count {
+                let src = bytes.extracting((index * 4)..<((index + 8) * 4))
+                let w7 = LoomWireBytes.u32(src, at: 28); m1 = max(m1, w7); target[index + 7] = w7
+                let w6 = LoomWireBytes.u32(src, at: 24); m0 = max(m0, w6); target[index + 6] = w6
+                let w5 = LoomWireBytes.u32(src, at: 20); m1 = max(m1, w5); target[index + 5] = w5
+                let w4 = LoomWireBytes.u32(src, at: 16); m0 = max(m0, w4); target[index + 4] = w4
+                let w3 = LoomWireBytes.u32(src, at: 12); m1 = max(m1, w3); target[index + 3] = w3
+                let w2 = LoomWireBytes.u32(src, at: 8);  m0 = max(m0, w2); target[index + 2] = w2
+                let w1 = LoomWireBytes.u32(src, at: 4);  m1 = max(m1, w1); target[index + 1] = w1
+                let w0 = LoomWireBytes.u32(src, at: 0);  m0 = max(m0, w0); target[index] = w0
+                index += 8
+            }
+            var m = max(m0, m1)
+            while index < target.count {
+                let w = LoomWireBytes.u32(bytes, at: index * 4)
+                m = max(m, w)
+                target[index] = w
+                index += 1
+            }
+            if m >= bound { malformed = true }
+            return Array(result)
+        }
+        let values = LoomWireBytes.words32(data, in: range)
+        if values.reduce(0, { max($0, $1) }) >= bound { malformed = true }
+        return values
+    }
+
+    mutating func boundedU16s(count: Int, bound: Int, malformed: inout Bool) throws -> [UInt16] {
         let range = try take(try byteCount(count, 2))
-        return LoomWireBytes.words16(data, in: range)
+        if count == 0 { return [] }
+        if #available(macOS 10.14.4, *) {
+            let start = range.lowerBound - data.startIndex
+            let bytes = data.span.extracting(start..<(start + range.count))
+            var result = ContiguousArray<UInt16>(repeating: 0, count: count)
+            var target = result.mutableSpan
+            var m0: UInt16 = 0
+            var m1: UInt16 = 0
+            var index = 0
+            while index + 8 <= target.count {
+                let src = bytes.extracting((index * 2)..<((index + 8) * 2))
+                let w7 = LoomWireBytes.u16(src, at: 14); m1 = max(m1, w7); target[index + 7] = w7
+                let w6 = LoomWireBytes.u16(src, at: 12); m0 = max(m0, w6); target[index + 6] = w6
+                let w5 = LoomWireBytes.u16(src, at: 10); m1 = max(m1, w5); target[index + 5] = w5
+                let w4 = LoomWireBytes.u16(src, at: 8);  m0 = max(m0, w4); target[index + 4] = w4
+                let w3 = LoomWireBytes.u16(src, at: 6);  m1 = max(m1, w3); target[index + 3] = w3
+                let w2 = LoomWireBytes.u16(src, at: 4);  m0 = max(m0, w2); target[index + 2] = w2
+                let w1 = LoomWireBytes.u16(src, at: 2);  m1 = max(m1, w1); target[index + 1] = w1
+                let w0 = LoomWireBytes.u16(src, at: 0);  m0 = max(m0, w0); target[index] = w0
+                index += 8
+            }
+            var m = max(m0, m1)
+            while index < target.count {
+                let w = LoomWireBytes.u16(bytes, at: index * 2)
+                m = max(m, w)
+                target[index] = w
+                index += 1
+            }
+            if Int(m) >= bound { malformed = true }
+            return Array(result)
+        }
+        let values = LoomWireBytes.words16(data, in: range)
+        if values.contains(where: { Int($0) >= bound }) { malformed = true }
+        return values
     }
 
-    mutating func floats(count: Int) throws -> [Float] {
+    mutating func skinWeights(vertexCount: Int, malformed: inout Bool) throws -> [Float] {
+        let count = try byteCount(vertexCount, 4)
         let range = try take(try byteCount(count, 4))
-        return LoomWireBytes.floats(data, in: range)
+        if count == 0 { return [] }
+        if #available(macOS 10.14.4, *) {
+            let start = range.lowerBound - data.startIndex
+            let bytes = data.span.extracting(start..<(start + range.count))
+            var result = ContiguousArray<Float>(repeating: 0, count: count)
+            var target = result.mutableSpan
+            var bad = false
+            var index = 0
+            while index + 4 <= target.count {
+                let src = bytes.extracting((index * 4)..<((index + 4) * 4))
+                let w3 = Float(bitPattern: LoomWireBytes.u32(src, at: 12))
+                let w2 = Float(bitPattern: LoomWireBytes.u32(src, at: 8))
+                let w1 = Float(bitPattern: LoomWireBytes.u32(src, at: 4))
+                let w0 = Float(bitPattern: LoomWireBytes.u32(src, at: 0))
+                target[index + 3] = w3
+                target[index + 2] = w2
+                target[index + 1] = w1
+                target[index] = w0
+                let sum = w0 + w1 + w2 + w3
+                if !(w0 >= 0 && w0 <= 1.01 && w1 >= 0 && w1 <= 1.01
+                     && w2 >= 0 && w2 <= 1.01 && w3 >= 0 && w3 <= 1.01
+                     && abs(sum - 1) <= 0.02) {
+                    bad = true
+                }
+                index += 4
+            }
+            if bad { malformed = true }
+            return Array(result)
+        }
+        let values = LoomWireBytes.floats(data, in: range)
+        var base = 0
+        for _ in 0 ..< vertexCount {
+            let w0 = values[base]
+            let w1 = values[base + 1]
+            let w2 = values[base + 2]
+            let w3 = values[base + 3]
+            let sum = w0 + w1 + w2 + w3
+            if !(w0 >= 0 && w0 <= 1.01 && w1 >= 0 && w1 <= 1.01
+                 && w2 >= 0 && w2 <= 1.01 && w3 >= 0 && w3 <= 1.01
+                 && abs(sum - 1) <= 0.02) {
+                malformed = true
+                break
+            }
+            base += 4
+        }
+        return values
     }
 
-    mutating func indices(count: Int) throws -> [UInt32] {
+    mutating func boundedCards(count: Int) throws -> [Float] {
         let range = try take(try byteCount(count, 4))
-        return LoomWireBytes.words32(data, in: range)
+        if count == 0 { return [] }
+        let limit = ModelPreviewPayload.maxCardOffset.bitPattern
+        let mask: UInt32 = 0x7fff_ffff
+        if #available(macOS 10.14.4, *) {
+            let start = range.lowerBound - data.startIndex
+            let bytes = data.span.extracting(start..<(start + range.count))
+            var result = ContiguousArray<Float>(repeating: 0, count: count)
+            var target = result.mutableSpan
+            var m0: UInt32 = 0
+            var m1: UInt32 = 0
+            var index = 0
+            while index + 8 <= target.count {
+                let src = bytes.extracting((index * 4)..<((index + 8) * 4))
+                let w7 = LoomWireBytes.u32(src, at: 28); m1 = max(m1, w7 & mask); target[index + 7] = Float(bitPattern: w7)
+                let w6 = LoomWireBytes.u32(src, at: 24); m0 = max(m0, w6 & mask); target[index + 6] = Float(bitPattern: w6)
+                let w5 = LoomWireBytes.u32(src, at: 20); m1 = max(m1, w5 & mask); target[index + 5] = Float(bitPattern: w5)
+                let w4 = LoomWireBytes.u32(src, at: 16); m0 = max(m0, w4 & mask); target[index + 4] = Float(bitPattern: w4)
+                let w3 = LoomWireBytes.u32(src, at: 12); m1 = max(m1, w3 & mask); target[index + 3] = Float(bitPattern: w3)
+                let w2 = LoomWireBytes.u32(src, at: 8);  m0 = max(m0, w2 & mask); target[index + 2] = Float(bitPattern: w2)
+                let w1 = LoomWireBytes.u32(src, at: 4);  m1 = max(m1, w1 & mask); target[index + 1] = Float(bitPattern: w1)
+                let w0 = LoomWireBytes.u32(src, at: 0);  m0 = max(m0, w0 & mask); target[index] = Float(bitPattern: w0)
+                index += 8
+            }
+            var m = max(m0, m1)
+            while index < target.count {
+                let w = LoomWireBytes.u32(bytes, at: index * 4)
+                m = max(m, w & mask)
+                target[index] = Float(bitPattern: w)
+                index += 1
+            }
+            if m > limit { throw ModelPreviewPayloadError.malformed }
+            return Array(result)
+        }
+        let values = LoomWireBytes.floats(data, in: range)
+        for c in values where !(abs(c) <= ModelPreviewPayload.maxCardOffset) {
+            throw ModelPreviewPayloadError.malformed
+        }
+        return values
+    }
+
+    mutating func monotonicTimes(count: Int, maxTime: Float, malformed: inout Bool) throws -> [Float] {
+        let range = try take(try byteCount(count, 4))
+        if count == 0 { return [] }
+        if #available(macOS 10.14.4, *) {
+            let start = range.lowerBound - data.startIndex
+            let bytes = data.span.extracting(start..<(start + range.count))
+            var result = ContiguousArray<Float>(repeating: 0, count: count)
+            var target = result.mutableSpan
+            var prev: Float = -1
+            var bad = false
+            for index in 0 ..< target.count {
+                let t = Float(bitPattern: LoomWireBytes.u32(bytes, at: index * 4))
+                target[index] = t
+                if !(t >= 0 && t <= maxTime && t >= prev) {
+                    bad = true
+                }
+                prev = t
+            }
+            if bad { malformed = true }
+            return Array(result)
+        }
+        let values = LoomWireBytes.floats(data, in: range)
+        var prev: Float = -1
+        for t in values {
+            if !(t >= 0 && t <= maxTime && t >= prev) {
+                malformed = true
+                break
+            }
+            prev = t
+        }
+        return values
+    }
+
+    mutating func quaternions(keyframeCount: Int, malformed: inout Bool) throws -> [Float] {
+        let count = try byteCount(keyframeCount, 4)
+        let range = try take(try byteCount(count, 4))
+        if count == 0 { return [] }
+        if #available(macOS 10.14.4, *) {
+            let start = range.lowerBound - data.startIndex
+            let bytes = data.span.extracting(start..<(start + range.count))
+            var result = ContiguousArray<Float>(repeating: 0, count: count)
+            var target = result.mutableSpan
+            var bad = false
+            var index = 0
+            while index + 4 <= target.count {
+                let src = bytes.extracting((index * 4)..<((index + 4) * 4))
+                let qw = Float(bitPattern: LoomWireBytes.u32(src, at: 12))
+                let qz = Float(bitPattern: LoomWireBytes.u32(src, at: 8))
+                let qy = Float(bitPattern: LoomWireBytes.u32(src, at: 4))
+                let qx = Float(bitPattern: LoomWireBytes.u32(src, at: 0))
+                target[index + 3] = qw
+                target[index + 2] = qz
+                target[index + 1] = qy
+                target[index] = qx
+                let lenSq = qx * qx + qy * qy + qz * qz + qw * qw
+                if !(lenSq >= 0.96 && lenSq <= 1.04) {
+                    bad = true
+                }
+                index += 4
+            }
+            if bad { malformed = true }
+            return Array(result)
+        }
+        let values = LoomWireBytes.floats(data, in: range)
+        var offset = 0
+        for _ in 0 ..< keyframeCount {
+            let q = SIMD4<Float>(values[offset], values[offset + 1], values[offset + 2], values[offset + 3])
+            if !ModelPreviewPayload.isValidQuaternion(q) {
+                malformed = true
+                break
+            }
+            offset += 4
+        }
+        return values
     }
 }
