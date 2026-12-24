@@ -1618,6 +1618,9 @@ public final class LoomRuntime {
     private var localPatchMemoDisabled = false
     private var localPatchMemoResults: [UInt16] = []
     private var localReadSummaries: [LocalReadSummary?] = []
+    private var subtreeLocalSummaries: [LocalReadSummary?] = []
+    private var subtreeActionFlags: [UInt8] = []
+    private var prunedLazyListsGeneration = -1
     private lazy var argumentReads = LoomArgumentReads(exprs)
     private var refinedDeps: [ExprFieldDeps?] = []
     private var hasFlushListOps = false
@@ -1798,6 +1801,7 @@ public final class LoomRuntime {
     private func registerLazyList(_ list: Element) {
         guard !list.lazyState.isRegisteredLazyList else { return }
         list.lazyState.isRegisteredLazyList = true
+        prunedLazyListsGeneration = -1
         editLazyLists { $0.append(list) }
     }
 
@@ -1807,6 +1811,7 @@ public final class LoomRuntime {
     }
 
     private func pruneLazyLists() {
+        guard prunedLazyListsGeneration != hierarchyGeneration else { return }
         let lists = lazyLists
         var kept: [Element] = []
         var removed = false
@@ -1824,6 +1829,7 @@ public final class LoomRuntime {
             }
         }
         if removed { editLazyLists { $0 = kept } }
+        prunedLazyListsGeneration = hierarchyGeneration
     }
 
     package var hasLazyRowResources: Bool { lazyRowResources?.isActive == true }
@@ -3674,7 +3680,7 @@ public final class LoomRuntime {
     }
 
     @inline(__always)
-    private func affected(_ ex: Expr, _ x: Int32, _ changed: SlotSet) -> Bool {
+    private func affected(_ ex: borrowing Expr, _ x: Int32, _ changed: SlotSet) -> Bool {
         guard ex.deps.intersects(changed) else { return false }
         if !fieldsKnown { return true }
         if ex.wholeDeps.intersects(changed) { return !ex.refinable || refinedAffected(x, changed) }
@@ -3724,7 +3730,7 @@ public final class LoomRuntime {
     }
 
     @inline(__always)
-    private func localAffected(_ ex: Expr, _ x: Int32) -> Bool {
+    private func localAffected(_ ex: borrowing Expr, _ x: Int32) -> Bool {
         guard ex.usesLocals else { return false }
         if localPatchLocal < 0 { return true }
         if localPatchRecords.isEmpty {
@@ -3755,6 +3761,11 @@ public final class LoomRuntime {
 
     private func recordPatchMatches(_ x: Int32) -> Bool {
         guard let reads = localReads(x).reads else { return true }
+        return readsMatchCurrentLocalPatch(reads)
+    }
+
+    @inline(__always)
+    private func readsMatchCurrentLocalPatch(_ reads: [(local: Int, reads: LoomReads)]) -> Bool {
         for (local, read) in reads {
             if localPatchWhole.contains(local) { return true }
             if local == localPatchLocal {
@@ -3766,6 +3777,88 @@ public final class LoomRuntime {
             }
         }
         return false
+    }
+
+    private func computeActionFlags(_ idx: Int) -> UInt8 {
+        if subtreeActionFlags.count != nodes.count {
+            subtreeActionFlags = [UInt8](repeating: 0, count: nodes.count)
+        }
+        guard idx >= 0, idx < subtreeActionFlags.count else { return 0x07 }
+        let cached = subtreeActionFlags[idx]
+        if cached & 0x80 != 0 { return cached }
+        subtreeActionFlags[idx] = 0x83
+        let node = nodes[idx]
+        var hasAction = false
+        for p in node.props {
+            if case .action = p.value { hasAction = true; break }
+        }
+        var hasBindAction = false
+        for c in node.children {
+            let cf = computeActionFlags(Int(c))
+            if cf & 1 != 0 { hasAction = true }
+            if cf & 2 != 0 { hasBindAction = true }
+        }
+        if node.kind == .bind && hasAction { hasBindAction = true }
+        let f: UInt8 = 0x80 | (hasAction ? 1 : 0) | (hasBindAction ? 2 : 0)
+        subtreeActionFlags[idx] = f
+        return f
+    }
+
+    @inline(__always)
+    private func subtreeHasBindAction(_ nodeIndex: Int32) -> Bool {
+        let idx = Int(nodeIndex)
+        if idx >= 0, idx < subtreeActionFlags.count {
+            let cached = subtreeActionFlags[idx]
+            if cached & 0x80 != 0 { return cached & 2 != 0 }
+        }
+        return computeActionFlags(idx) & 2 != 0
+    }
+
+    private func subtreeLocalReads(_ nodeIndex: Int32) -> LocalReadSummary {
+        if subtreeLocalSummaries.count != nodes.count {
+            subtreeLocalSummaries = [LocalReadSummary?](repeating: nil, count: nodes.count)
+        }
+        let idx = Int(nodeIndex)
+        guard idx >= 0, idx < subtreeLocalSummaries.count else { return LocalReadSummary(reads: nil) }
+        if let known = subtreeLocalSummaries[idx] { return known }
+        let node = nodes[idx]
+        if node.kind == .bind && computeActionFlags(idx) & 1 != 0 {
+            let s = LocalReadSummary(reads: nil)
+            subtreeLocalSummaries[idx] = s
+            return s
+        }
+        subtreeLocalSummaries[idx] = LocalReadSummary(reads: nil)
+        let limit = (node.kind == .bind || node.kind == .forEach) ? Int(node.locals) : Int.max
+        var out: [(local: Int, reads: LoomReads)] = []
+        func merge(_ list: [(local: Int, reads: LoomReads)]) {
+            for (local, read) in list where local < limit {
+                if let k = out.firstIndex(where: { $0.local == local }) {
+                    out[k].reads.formUnion(read)
+                } else {
+                    out.append((local, read))
+                }
+            }
+        }
+        for p in node.props {
+            if case let .expr(x) = p.value {
+                guard let reads = localReads(x).reads else { return LocalReadSummary(reads: nil) }
+                merge(reads)
+            }
+        }
+        for child in node.children {
+            guard let reads = subtreeLocalReads(child).reads else { return LocalReadSummary(reads: nil) }
+            merge(reads)
+        }
+        let s = LocalReadSummary(reads: out)
+        subtreeLocalSummaries[idx] = s
+        return s
+    }
+
+    @inline(__always)
+    private func subtreeLocalPatchMatches(_ nodeIndex: Int32) -> Bool {
+        guard let reads = subtreeLocalReads(nodeIndex).reads else { return true }
+        if reads.isEmpty { return false }
+        return readsMatchCurrentLocalPatch(reads)
     }
 
     private func notePatchedLocal(_ local: Int, old: Value, new: Value) {
@@ -3795,7 +3888,7 @@ public final class LoomRuntime {
         }
     }
 
-    private func localPatchMatches(_ ex: Expr) -> Bool {
+    private func localPatchMatches(_ ex: borrowing Expr) -> Bool {
         switch ex.fast {
         case let .operand(o):
             return operandMatchesLocalPatch(o)
@@ -3833,7 +3926,7 @@ public final class LoomRuntime {
         return false
     }
 
-    private func fieldsAffected(_ ex: Expr, _ changed: SlotSet) -> Bool {
+    private func fieldsAffected(_ ex: borrowing Expr, _ changed: SlotSet) -> Bool {
         for f in ex.fieldDeps where changed.contains(f.slot) {
             guard f.slot < flushFields.count, let keys = flushFields[f.slot] else { return true }
             if keys.contains(f.name) { return true }
@@ -5580,9 +5673,9 @@ public final class LoomRuntime {
                 else { e.storedStyle.binding = d.source }
             } else {
                 let x = d.source
-                let ex = exprs[Int(x)]
-                guard refreshing || (localsChanged && localAffected(ex, x)) || affected(ex, x, changed) else { continue }
-                if localsChanged, let sel = ex.selector, ex.deps.isOnly(sel.slot) { refreshSelectors(e, slot: sel.slot) }
+                let xi = Int(x)
+                guard refreshing || (localsChanged && localAffected(exprs[xi], x)) || (!changed.isEmpty && affected(exprs[xi], x, changed)) else { continue }
+                if localsChanged, let sel = exprs[xi].selector, exprs[xi].deps.isOnly(sel.slot) { refreshSelectors(e, slot: sel.slot) }
                 v = eval(x, e.locals)
             }
             var step = Dirty(rawValue: 0)
@@ -5706,9 +5799,9 @@ public final class LoomRuntime {
             case let .expr(x):
                 slot += 1
                 if p.key == .rowHeight { continue }
-                let ex = exprs[Int(x)]
-                guard initial || refreshing || (localsChanged && localAffected(ex, x)) || affected(ex, x, changed) else { continue }
-                if !initial, localsChanged, let sel = ex.selector, ex.deps.isOnly(sel.slot) { refreshSelectors(e, slot: sel.slot) }
+                let xi = Int(x)
+                guard initial || refreshing || (localsChanged && localAffected(exprs[xi], x)) || (!changed.isEmpty && affected(exprs[xi], x, changed)) else { continue }
+                if !initial, localsChanged, let sel = exprs[xi].selector, exprs[xi].deps.isOnly(sel.slot) { refreshSelectors(e, slot: sel.slot) }
                 v = eval(x, e.locals)
             case let .binding(s):
                 slot += 1
@@ -5838,8 +5931,8 @@ public final class LoomRuntime {
             switch p.value {
             case let .constant(c): v = c
             case let .expr(x):
-                let ex = exprs[Int(x)]
-                if initial || refreshing || (redo && localAffected(ex, x)) || changed.map({ affected(ex, x, $0) }) ?? true {
+                let xi = Int(x)
+                if initial || refreshing || (redo && localAffected(exprs[xi], x)) || (changed.map({ !$0.isEmpty && affected(exprs[xi], x, $0) }) ?? true) {
                     scope.setCount(base + i)
                     v = eval(x, scope)
                 }
@@ -6072,13 +6165,24 @@ public final class LoomRuntime {
             resources.removed(e)
             if !resources.isActive { lazyRowResources = nil }
         }
+        prunedLazyListsGeneration = -1
         e.parent = nil
         notePendingRemoved(e)
         return count
     }
 
     private func update(_ e: Element, changed: SlotSet, localsChanged: Bool, force: Bool = false) {
-        guard refreshing || force || localsChanged || e.subtreeDeps.intersects(changed) else { return }
+        if !refreshing && !force {
+            let slotHit = !changed.isEmpty && e.subtreeDeps.intersects(changed)
+            if !slotHit {
+                guard localsChanged else { return }
+                if !e.subtreeUsesLocals {
+                    if !subtreeHasBindAction(e.node) { return }
+                } else if localPatchLocal >= 0 && !subtreeLocalPatchMatches(e.node) {
+                    return
+                }
+            }
+        }
         updateElement(e, changed: changed, localsChanged: localsChanged, force: force)
     }
 

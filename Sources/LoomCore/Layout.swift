@@ -847,12 +847,11 @@ public final class LayoutEngine {
         if let saved = baselineSlots?[key], saved.count == children.count {
             sizes = saved
         } else {
-            var scratch = takeStackScratch(children.count)
+            let scratch = takeStackScratch(children.count)
             defer { scratchBuffers.append(scratch) }
             var range = MeasureWidthRange.exact
             let spacing = e.storedStyle.spacing ?? (e.kind == .button ? 6 : 8)
-            _ = stack(e, children, inner, vertical: false, spacing: spacing, pass: .childSizes, origin: .zero,
-                      range: &range, sizes: &scratch.sizes, indices: &scratch.indices, order: &scratch.order, priorities: &scratch.priorities, deferred: &scratch.deferred, baselines: &scratch.baselines)
+            _ = stack(e, children, inner, vertical: false, spacing: spacing, pass: .childSizes, origin: .zero, range: &range, scratch: scratch)
             sizes = Array(scratch.sizes.prefix(children.count))
             baselineSlots?[key] = sizes
         }
@@ -915,7 +914,7 @@ public final class LayoutEngine {
                     return inner
                 }
             }
-            return stack(e, inner, vertical: true, spacing: spacing, place: place, origin: origin, range: &range)
+            return stack(e, children, inner, vertical: true, spacing: spacing, place: place, origin: origin, range: &range)
         case .list:
             return list(e, inner, place: place, origin: origin)
         case .hlist:
@@ -938,7 +937,7 @@ public final class LayoutEngine {
                 self.place(view, CGRect(origin: origin, size: inner))
                 return inner
             }
-            var scratch = takeScratch(children.count)
+            let scratch = takeScratch(children.count)
             defer { scratchBuffers.append(scratch) }
             return overlay(e, children, inner, place: place, fixed: fixed, origin: origin, range: &range, sizes: &scratch.sizes)
         case .fits:
@@ -1444,7 +1443,7 @@ public final class LayoutEngine {
         }
     }
 
-    private struct Scratch {
+    private final class Scratch {
         var sizes: [CGSize] = []
         var indices: [Int] = []
         var order: [Int] = []
@@ -1459,7 +1458,7 @@ public final class LayoutEngine {
     private var lazyProcessed: [Element] = []
 
     private func takeScratch(_ count: Int) -> Scratch {
-        var scratch = scratchBuffers.popLast() ?? Scratch()
+        let scratch = scratchBuffers.popLast() ?? Scratch()
         if scratch.sizes.count < count { scratch.sizes = Array(repeating: .zero, count: count) }
         return scratch
     }
@@ -1482,23 +1481,23 @@ public final class LayoutEngine {
 
     private func placeNaturalColumn(_ children: [Element], _ inner: CGSize, spacing: CGFloat, origin: CGPoint) -> Bool {
         let proposal = CGSize(width: inner.width, height: .infinity)
-        var scratch = takeScratch(children.count)
-        defer { scratchBuffers.append(scratch) }
-        var height = CGFloat(children.count - 1) * spacing
+        let count = children.count
+        var height = CGFloat(count - 1) * spacing
         var i = 0
-        Element.withEach(children) { child in
-            guard i >= 0, child.measuredFor == proposal, child.measured.width == inner.width,
+        while i < count {
+            let child = children[i]
+            guard child.measuredFor == proposal, child.measured.width == inner.width,
                   child.storedDirection == 0, child.storedStyle.layoutBox == nil,
-                  !isFlexible(child, vertical: true) else { i = -1; return }
-            scratch.sizes[i] = child.measured
+                  !isFlexible(child, vertical: true) else { return false }
             height += child.measured.height
             i += 1
         }
-        guard i == children.count, height == inner.height else { return false }
+        guard height == inner.height else { return false }
         var y = origin.y
         i = 0
-        Element.withEach(children) { child in
-            let frame = CGRect(x: origin.x, y: y, width: inner.width, height: scratch.sizes[i].height)
+        while i < count {
+            let child = children[i]
+            let frame = CGRect(x: origin.x, y: y, width: inner.width, height: child.measured.height)
             if child.needsLayout || child.subtreeNeedsLayout || child.frame.size != frame.size {
                 place(child, frame)
             } else if child.frame.origin != frame.origin {
@@ -1516,7 +1515,7 @@ public final class LayoutEngine {
     }
 
     private func takeStackScratch(_ count: Int) -> Scratch {
-        var scratch = takeScratch(count)
+        let scratch = takeScratch(count)
         if scratch.indices.count < count { scratch.indices = Array(repeating: 0, count: count) }
         return scratch
     }
@@ -1524,108 +1523,126 @@ public final class LayoutEngine {
     @inline(never)
     private func stack(_ e: Element, _ inner: CGSize, vertical: Bool, spacing: CGFloat, place: Bool, origin: CGPoint, range: inout MeasureWidthRange) -> CGSize {
         let children = e.layoutChildren
+        return stack(e, children, inner, vertical: vertical, spacing: spacing, place: place, origin: origin, range: &range)
+    }
+
+    @inline(never)
+    private func stack(_ e: Element, _ children: [Element], _ inner: CGSize, vertical: Bool, spacing: CGFloat, place: Bool, origin: CGPoint, range: inout MeasureWidthRange) -> CGSize {
         guard !children.isEmpty else { return .zero }
-        var scratch = takeStackScratch(children.count)
+        let scratch = takeStackScratch(children.count)
         defer { scratchBuffers.append(scratch) }
         let startsBaselinePass = !vertical && e.baselineAligned && baselineSlots == nil
         if startsBaselinePass { baselineSlots = [:] }
         defer { if startsBaselinePass { baselineSlots = nil } }
         let pass: StackPass = place ? .place : .measure
         if vertical {
-            return stack(e, children, inner, vertical: true, spacing: spacing, pass: pass, origin: origin, range: &range, sizes: &scratch.sizes, indices: &scratch.indices, order: &scratch.order, priorities: &scratch.priorities, deferred: &scratch.deferred, baselines: &scratch.baselines)
+            return stack(e, children, inner, vertical: true, spacing: spacing, pass: pass, origin: origin, range: &range, scratch: scratch)
         }
-        return stack(e, children, inner, vertical: false, spacing: spacing, pass: pass, origin: origin, range: &range, sizes: &scratch.sizes, indices: &scratch.indices, order: &scratch.order, priorities: &scratch.priorities, deferred: &scratch.deferred, baselines: &scratch.baselines)
+        return stack(e, children, inner, vertical: false, spacing: spacing, pass: pass, origin: origin, range: &range, scratch: scratch)
     }
 
     @inline(__always)
-    private func stack(_ e: Element, _ children: [Element], _ inner: CGSize, vertical: Bool, spacing: CGFloat, pass: StackPass, origin: CGPoint, range: inout MeasureWidthRange, sizes: inout [CGSize], indices: inout [Int], order: inout [Int], priorities: inout [CGFloat], deferred: inout [Bool], baselines: inout [CGFloat]) -> CGSize {
+    private func stack(_ e: Element, _ children: [Element], _ inner: CGSize, vertical: Bool, spacing: CGFloat, pass: StackPass, origin: CGPoint, range: inout MeasureWidthRange, scratch: Scratch) -> CGSize {
         let place = pass == .place
         let mainAvail = vertical ? inner.height : inner.width
         let crossAvail = vertical ? inner.width : inner.height
-        let totalSpacing = spacing * CGFloat(children.count - 1)
+        let count = children.count
+        let totalSpacing = spacing * CGFloat(count - 1)
         var flexCount = 0
         var used: CGFloat = totalSpacing
         var percentFill = false
 
-        func proposal(main: CGFloat) -> CGSize {
+        @inline(__always) func proposal(main: CGFloat) -> CGSize {
             vertical ? CGSize(width: crossAvail, height: main) : CGSize(width: main, height: crossAvail)
         }
-        func main(_ s: CGSize) -> CGFloat { vertical ? s.height : s.width }
+        @inline(__always) func main(_ s: CGSize) -> CGFloat { vertical ? s.height : s.width }
 
-        func addFlexible(_ index: Int) {
-            sizes[index] = .zero
-            indices[flexCount] = index
-            flexCount += 1
-        }
-
-        let count = children.count
         var idealFitsAt: (fixed: CGFloat, ideal: CGFloat)?
         let band = vertical && bandsStacks ? columnBand(e, children) : nil
         var anyDeferred = false
         if vertical || !mainAvail.isFinite {
-            var i = 0
             if let b = band {
-                if deferred.count < count {
-                    deferred = [Bool](repeating: false, count: count)
+                if scratch.deferred.count < count {
+                    scratch.deferred = [Bool](repeating: false, count: count)
                 } else {
-                    for idx in 0..<count { deferred[idx] = false }
+                    for idx in 0..<count { scratch.deferred[idx] = false }
                 }
                 var y: CGFloat = 0
-                Element.withEach(children) { c in
-                    defer { i += 1 }
-                    if mainAvail.isFinite && isFlexible(c, vertical: vertical) { addFlexible(i); return }
-                    if c.frame != .zero, c.kind != .spacer {
+                var i = 0
+                while i < count {
+                    let c = children[i]
+                    if mainAvail.isFinite && isFlexible(c, vertical: vertical) {
+                        scratch.sizes[i] = .zero
+                        scratch.indices[flexCount] = i
+                        flexCount += 1
+                    } else if c.frame != .zero, c.kind != .spacer,
+                              let length = Optional(c.frame.height + (c.storedStyle.margin?.vertical ?? 0)),
+                              y + length < b.lo || y > b.hi {
                         let margin = c.storedStyle.margin
-                        let length = c.frame.height + (margin?.vertical ?? 0)
-                        if y + length < b.lo || y > b.hi {
-                            sizes[i] = CGSize(width: min(c.frame.width + (margin?.horizontal ?? 0), crossAvail), height: length)
-                            deferred[i] = true
-                            anyDeferred = true
-                            used += length
-                            y += length + spacing
-                            return
-                        }
+                        scratch.sizes[i] = CGSize(width: min(c.frame.width + (margin?.horizontal ?? 0), crossAvail), height: length)
+                        scratch.deferred[i] = true
+                        anyDeferred = true
+                        used += length
+                        y += length + spacing
+                    } else {
+                        let pm = percentMain(c, vertical: vertical, mainAvail)
+                        if pm.isFinite { percentFill = true }
+                        let s = size(c, proposal(main: pm))
+                        scratch.sizes[i] = s
+                        let m = main(s)
+                        used += m
+                        y += m + spacing
                     }
-                    let pm = percentMain(c, vertical: vertical, mainAvail)
-                    if pm.isFinite { percentFill = true }
-                    sizes[i] = size(c, proposal(main: pm))
-                    used += main(sizes[i])
-                    y += main(sizes[i]) + spacing
+                    i += 1
                 }
                 if anyDeferred { markDeferred(e) }
             } else {
-                Element.withEach(children) { c in
-                    defer { i += 1 }
-                    if mainAvail.isFinite && isFlexible(c, vertical: vertical) { addFlexible(i); return }
-                    let pm = percentMain(c, vertical: vertical, mainAvail)
-                    if pm.isFinite { percentFill = true }
-                    sizes[i] = size(c, proposal(main: pm))
-                    used += main(sizes[i])
+                var i = 0
+                while i < count {
+                    let c = children[i]
+                    if mainAvail.isFinite && isFlexible(c, vertical: vertical) {
+                        scratch.sizes[i] = .zero
+                        scratch.indices[flexCount] = i
+                        flexCount += 1
+                    } else {
+                        let pm = percentMain(c, vertical: vertical, mainAvail)
+                        if pm.isFinite { percentFill = true }
+                        let s = size(c, proposal(main: pm))
+                        scratch.sizes[i] = s
+                        used += main(s)
+                    }
+                    i += 1
                 }
             }
         } else {
             var shrinkCount = 0
-            func shrinkable(_ k: Int) -> Int { indices[count - 1 - k] }
+            @inline(__always) func shrinkable(_ k: Int) -> Int { scratch.indices[count - 1 - k] }
             var i = 0
-            Element.withEach(children) { c in
-                defer { i += 1 }
-                if isFlexible(c, vertical: false) { addFlexible(i); return }
-                if isRigid(c) {
+            while i < count {
+                let c = children[i]
+                if isFlexible(c, vertical: false) {
+                    scratch.sizes[i] = .zero
+                    scratch.indices[flexCount] = i
+                    flexCount += 1
+                } else if isRigid(c) {
                     let pm = percentMain(c, vertical: false, mainAvail)
                     if pm.isFinite { percentFill = true }
-                    sizes[i] = size(c, proposal(main: pm))
-                    used += sizes[i].width
+                    let s = size(c, proposal(main: pm))
+                    scratch.sizes[i] = s
+                    used += s.width
                 } else {
-                    indices[count - 1 - shrinkCount] = i
+                    scratch.indices[count - 1 - shrinkCount] = i
                     shrinkCount += 1
                 }
+                i += 1
             }
             var idealSum: CGFloat = 0
+            let infProp = proposal(main: .infinity)
             for k in 0..<shrinkCount {
-                let i = shrinkable(k)
-                let w = size(children[i], proposal(main: .infinity)).width
-                sizes[i].width = w
-                idealSum += w
+                let idx = shrinkable(k)
+                let s = size(children[idx], infProp)
+                scratch.sizes[idx] = s
+                idealSum += s.width
             }
             let left = max(0, mainAvail - used)
             if idealSum <= left || (idealSum - left <= mainAvail.ulp * 4 && used != used.rounded()) {
@@ -1633,54 +1650,59 @@ public final class LayoutEngine {
                     idealFitsAt = (used, idealSum)
                 }
                 for k in 0..<shrinkCount {
-                    let i = shrinkable(k)
-                    sizes[i] = size(children[i], proposal(main: sizes[i].width))
-                    used += sizes[i].width
+                    let idx = shrinkable(k)
+                    let c = children[idx]
+                    let s = scratch.sizes[idx]
+                    let target = proposal(main: s.width)
+                    if !LayoutEngine.answers(c, infProp, s, c.widthRange, target) {
+                        scratch.sizes[idx] = size(c, target)
+                    }
+                    used += scratch.sizes[idx].width
                 }
             } else if shrinkCount == 1 {
                 let i = shrinkable(0)
-                sizes[i] = size(children[i], proposal(main: min(sizes[i].width, left.rounded(.down))))
-                used += sizes[i].width
+                scratch.sizes[i] = size(children[i], proposal(main: min(scratch.sizes[i].width, left.rounded(.down))))
+                used += scratch.sizes[i].width
             } else if shrinkCount == 2 {
                 let a = shrinkable(0), b = shrinkable(1)
                 let pa = children[a].layoutPriority, pb = children[b].layoutPriority
-                let reversed = pa != pb ? pb > pa : sizes[b].width < sizes[a].width
+                let reversed = pa != pb ? pb > pa : scratch.sizes[b].width < scratch.sizes[a].width
                 let first = reversed ? b : a, second = reversed ? a : b
                 let share = pa > pb || pb > pa ? left : (left / 2).rounded(.down)
-                sizes[first] = size(children[first], proposal(main: min(sizes[first].width, share)))
-                used += sizes[first].width
-                let rest = (left - sizes[first].width).rounded(.down)
-                sizes[second] = size(children[second], proposal(main: min(sizes[second].width, rest)))
-                used += sizes[second].width
+                scratch.sizes[first] = size(children[first], proposal(main: min(scratch.sizes[first].width, share)))
+                used += scratch.sizes[first].width
+                let rest = (left - scratch.sizes[first].width).rounded(.down)
+                scratch.sizes[second] = size(children[second], proposal(main: min(scratch.sizes[second].width, rest)))
+                used += scratch.sizes[second].width
             } else {
                 var remaining = left
-                order.removeAll(keepingCapacity: true)
-                if order.capacity < shrinkCount { order.reserveCapacity(shrinkCount) }
-                for idx in 0..<shrinkCount { order.append(idx) }
-                order.sort {
+                scratch.order.removeAll(keepingCapacity: true)
+                if scratch.order.capacity < shrinkCount { scratch.order.reserveCapacity(shrinkCount) }
+                for idx in 0..<shrinkCount { scratch.order.append(idx) }
+                scratch.order.sort {
                     let a = children[shrinkable($0)].layoutPriority, b = children[shrinkable($1)].layoutPriority
-                    return a != b ? a > b : sizes[shrinkable($0)].width < sizes[shrinkable($1)].width
+                    return a != b ? a > b : scratch.sizes[shrinkable($0)].width < scratch.sizes[shrinkable($1)].width
                 }
-                var count = order.count
-                func priorityAt(_ position: Int) -> CGFloat { children[shrinkable(order[position])].layoutPriority }
+                var count = scratch.order.count
+                func priorityAt(_ position: Int) -> CGFloat { children[shrinkable(scratch.order[position])].layoutPriority }
                 var grouped = true
                 var position = 0
-                while grouped && position < order.count {
+                while grouped && position < scratch.order.count {
                     let p = priorityAt(position)
                     if p.isNaN || (position > 0 && priorityAt(position - 1) < p) { grouped = false }
                     position += 1
                 }
                 if !grouped {
-                    priorities.removeAll(keepingCapacity: true)
-                    for idx in 0..<order.count {
+                    scratch.priorities.removeAll(keepingCapacity: true)
+                    for idx in 0..<scratch.order.count {
                         let p = priorityAt(idx)
-                        if !p.isNaN { priorities.append(p) }
+                        if !p.isNaN { scratch.priorities.append(p) }
                     }
-                    priorities.sort()
+                    scratch.priorities.sort()
                 }
                 var groupEnd = 0
                 position = 0
-                for k in order {
+                for k in scratch.order {
                     defer { position += 1 }
                     let i = shrinkable(k)
                     let priority = children[i].layoutPriority
@@ -1688,23 +1710,23 @@ public final class LayoutEngine {
                     if grouped {
                         if position == groupEnd {
                             groupEnd += 1
-                            while groupEnd < order.count && priorityAt(groupEnd) == priority { groupEnd += 1 }
+                            while groupEnd < scratch.order.count && priorityAt(groupEnd) == priority { groupEnd += 1 }
                         }
-                        lowerRest = order.count - groupEnd
+                        lowerRest = scratch.order.count - groupEnd
                     } else if priority.isNaN {
                         lowerRest = 0
                     } else {
-                        var lo = 0, hi = priorities.count
+                        var lo = 0, hi = scratch.priorities.count
                         while lo < hi {
                             let mid = (lo + hi) / 2
-                            if priorities[mid] < priority { lo = mid + 1 } else { hi = mid }
+                            if scratch.priorities[mid] < priority { lo = mid + 1 } else { hi = mid }
                         }
                         lowerRest = min(lo, count - 1)
                     }
                     let share = lowerRest > 0 && lowerRest == count - 1 ? remaining : (remaining / CGFloat(count - lowerRest)).rounded(.down)
-                    sizes[i] = size(children[i], proposal(main: min(sizes[i].width, share)))
-                    remaining -= sizes[i].width
-                    used += sizes[i].width
+                    scratch.sizes[i] = size(children[i], proposal(main: min(scratch.sizes[i].width, share)))
+                    remaining -= scratch.sizes[i].width
+                    used += scratch.sizes[i].width
                     count -= 1
                 }
             }
@@ -1723,32 +1745,32 @@ public final class LayoutEngine {
                 return min(least + ((vertical ? margin?.vertical : margin?.horizontal) ?? 0), limit(c))
             }
             var total: CGFloat = 0
-            for k in 0..<flexCount { total += weight(children[indices[k]]) }
+            for k in 0..<flexCount { total += weight(children[scratch.indices[k]]) }
             var free = max(0, mainAvail - used)
             var checked = 0
             while checked != flexCount {
                 checked = flexCount
                 var excess: CGFloat = 0
                 for k in 0..<checked {
-                    let c = children[indices[k]]
+                    let c = children[scratch.indices[k]]
                     let share = free * weight(c) / total
                     excess += min(max(share, floorLength(c)), limit(c)) - share
                 }
                 var open = 0
                 for k in 0..<checked {
-                    let i = indices[k]
+                    let i = scratch.indices[k]
                     let c = children[i]
                     let w = weight(c)
                     let length = excess > 0 ? floorLength(c) : limit(c)
                     if excess > 0 ? length > free * w / total : length <= free * w / total {
                         let s = size(c, proposal(main: length))
                         let m = excess > 0 && c.kind != .spacer ? max(main(s), length) : length
-                        sizes[i] = vertical ? CGSize(width: s.width, height: m) : CGSize(width: m, height: s.height)
+                        scratch.sizes[i] = vertical ? CGSize(width: s.width, height: m) : CGSize(width: m, height: s.height)
                         free = max(0, free - m)
                         total -= w
                         continue
                     }
-                    indices[open] = i
+                    scratch.indices[open] = i
                     open += 1
                 }
                 flexCount = open
@@ -1757,12 +1779,12 @@ public final class LayoutEngine {
             let unit: CGFloat = e.storedStyle.pixelShares || interfaceScale != 1 ? max(1, scale) : 1
             let free0 = free, total0 = total
             for k in 0..<flexCount where total > 0 {
-                let i = indices[k]
+                let i = scratch.indices[k]
                 let w = weight(children[i])
                 let share = ceilShares ? (free0 * w / total0).rounded(.up) : (free * w / total * unit).rounded(.down) / unit
                 let s = size(children[i], proposal(main: share))
                 let m = min(limit(children[i]), children[i].kind == .spacer ? share : max(main(s), share))
-                sizes[i] = vertical ? CGSize(width: s.width, height: m) : CGSize(width: m, height: s.height)
+                scratch.sizes[i] = vertical ? CGSize(width: s.width, height: m) : CGSize(width: m, height: s.height)
                 free = max(0, free - m)
                 total -= w
             }
@@ -1773,8 +1795,8 @@ public final class LayoutEngine {
         var cross: CGFloat = 0
         var j = 0
         while j < count {
-            sum += main(sizes[j])
-            cross = max(cross, vertical ? sizes[j].width : sizes[j].height)
+            sum += main(scratch.sizes[j])
+            cross = max(cross, vertical ? scratch.sizes[j].width : scratch.sizes[j].height)
             if crossAvail.isFinite, LayoutEngine.takesShare(children[j], vertical: !vertical) { cross = max(cross, crossAvail) }
             j += 1
         }
@@ -1790,16 +1812,16 @@ public final class LayoutEngine {
         var hasBaselines = false
         var ascent: CGFloat = 0
         if !vertical, e.baselineAligned {
-            if baselines.count < children.count {
-                baselines = [CGFloat](repeating: 0, count: children.count)
+            if scratch.baselines.count < children.count {
+                scratch.baselines = [CGFloat](repeating: 0, count: children.count)
             } else {
-                for idx in 0..<children.count { baselines[idx] = 0 }
+                for idx in 0..<children.count { scratch.baselines[idx] = 0 }
             }
             var descent: CGFloat = 0
             for (i, c) in children.enumerated() where sharesBaseline(c) {
-                baselines[i] = firstBaseline(c, sizes[i], depth: 0) ?? sizes[i].height
-                ascent = max(ascent, baselines[i])
-                descent = max(descent, sizes[i].height - baselines[i])
+                scratch.baselines[i] = firstBaseline(c, scratch.sizes[i], depth: 0) ?? scratch.sizes[i].height
+                ascent = max(ascent, scratch.baselines[i])
+                descent = max(descent, scratch.sizes[i].height - scratch.baselines[i])
             }
             hasBaselines = true
             cross = max(cross, ascent + descent)
@@ -1819,14 +1841,15 @@ public final class LayoutEngine {
             let pixel = e.storedStyle.pixelCenter
             let roundCenter = pixel && e.storedStyle.roundCenter
             var i = 0
-            Element.withEach(children) { c in
-                var s = sizes[i]
+            while i < count {
+                let c = children[i]
+                var s = scratch.sizes[i]
                 i += 1
-                if anyDeferred, deferred[i - 1] {
+                if anyDeferred, scratch.deferred[i - 1] {
                     c.needsLayout = true
                     c.subtreeNeedsLayout = true
                     pos += s.height + gap
-                    return
+                    continue
                 }
                 let own = c.storedStyle.alignSelfValue.map { Align($0, axis: vertical ? 0 : 1) } ?? align
                 let fill = own == .stretch || (vertical ? c.storedStyle.maxWidth : c.storedStyle.maxHeight) == .infinity || c.kind == .divider && !limitsCross(c, vertical: vertical)
@@ -1837,7 +1860,7 @@ public final class LayoutEngine {
                     if !LayoutEngine.settled(c, r) { self.place(c, r) }
                     pos += s.height + gap
                 } else if hasBaselines, sharesBaseline(c) {
-                    self.place(c, CGRect(x: origin.x + pos, y: origin.y + ascent - baselines[i - 1], width: s.width, height: s.height))
+                    self.place(c, CGRect(x: origin.x + pos, y: origin.y + ascent - scratch.baselines[i - 1], width: s.width, height: s.height))
                     pos += s.width + gap
                 } else {
                     if fill { s.height = crossBox }
