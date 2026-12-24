@@ -650,6 +650,57 @@ final class RowLocalsTests: XCTestCase {
         XCTAssertLessThanOrEqual(class_getInstanceSize(Element.self), 600)
         #endif
     }
+
+    func testRowHeightRefreshesWhenStateChangeAndApplyListOpsArriveTogether() throws {
+        let doc = try LoomCompiler.compile("""
+        state rows = []
+        state compact = false
+        ScrollView {
+            List {
+                for row in rows key row.id {
+                    Rect().frame(height: compact ? 20 : row.h)
+                }.rowHeight(compact ? 20 : row.h)
+            }
+        }
+        """)
+        func row(_ id: Int, _ height: Double) -> Value {
+            .record(["id": .int(id), "h": .double(height)])
+        }
+        let rt = LoomRuntime(document: doc, trust: .app)
+        let engine = LayoutEngine(measurer: FixedMeasurer())
+        func layout() {
+            let result = rt.flush()
+            if result.needsLayout { engine.layout(rt.root, in: CGSize(width: 320, height: 100)) }
+        }
+        rt.set("rows", .list((0..<10).map { row($0, 50) }))
+        layout()
+        let list = try XCTUnwrap(rt.lazyForEaches.first)
+        _ = try XCTUnwrap(rt.realize(list, row: 0))
+        layout()
+        XCTAssertEqual(list.rowHeightList, Array(repeating: CGFloat(50), count: 10))
+        XCTAssertEqual(rt.root.contentSize.height, 500)
+
+        rt.set("compact", .bool(true))
+        XCTAssertTrue(rt.applyListOps("rows", [.patch(key: .int(1), fields: ["h": .double(60)], at: 1)]))
+        layout()
+        XCTAssertEqual(list.rowHeightList, Array(repeating: CGFloat(20), count: 10))
+        XCTAssertEqual(list.rowOffsets[9], 180)
+        XCTAssertEqual(rt.root.contentSize.height, 200)
+
+        rt.set("compact", .bool(false))
+        XCTAssertTrue(rt.applyListOps("rows", [
+            .insert(at: 10, record: row(10, 40)),
+            .patch(key: .int(2), fields: ["h": .double(70)], at: 2)
+        ]))
+        layout()
+        var expected = Array(repeating: CGFloat(50), count: 11)
+        expected[1] = 60
+        expected[2] = 70
+        expected[10] = 40
+        XCTAssertEqual(list.rowHeightList, expected)
+        XCTAssertEqual(list.rowOffsets[10], 530)
+        XCTAssertEqual(rt.root.contentSize.height, 570)
+    }
 }
 
 struct RowLocalsRNG: RandomNumberGenerator {
