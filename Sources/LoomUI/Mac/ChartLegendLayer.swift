@@ -11,10 +11,10 @@ final class ChartLegendLayer: LoomLayer, ChartLegendDisplaying {
         init() {
             box.masksToBounds = true
             sheen.masksToBounds = true
-            sheen.startPoint = ChartLegendSheenPlan.startPoint
-            sheen.endPoint = ChartLegendSheenPlan.endPoint
-            sheen.colors = ChartLegendSheenPlan.stopAlphas.map { LoomTheme.rgb(0xFFFFFF, $0) }
-            sheen.locations = ChartLegendSheenPlan.stopLocations.map { NSNumber(value: $0) }
+            sheen.startPoint = CGPoint(x: 0.5, y: 0)
+            sheen.endPoint = CGPoint(x: 0.5, y: 1)
+            sheen.colors = ChartLegendChip.Sheen.stops.map { LoomTheme.rgb(0xFFFFFF, CGFloat($0.alpha)) }
+            sheen.locations = ChartLegendChip.Sheen.stops.map { NSNumber(value: $0.at) }
             box.addSublayer(sheen)
             box.addSublayer(label)
         }
@@ -75,12 +75,12 @@ final class ChartLegendLayer: LoomLayer, ChartLegendDisplaying {
         let looks = ChartLegendChip.all(for: series, visible: visibleMask, width: bounds.width, glass: options.style.isGlass, dark: palette.isDark,
                                         measureTextWidth: Self.measureTitle)
         chipFrames = looks.map(\.frame)
-        for _ in 0..<ChartLegendPoolPlan.chipsToCreate(existing: chips.count, needed: looks.count) {
+        while chips.count < looks.count {
             let c = ChipLayers()
             addSublayer(c.box)
             chips.append(c)
         }
-        for i in ChartLegendPoolPlan.hiddenRange(visibleCount: looks.count, totalCount: chips.count) { chips[i].box.isHidden = true }
+        for i in looks.count..<chips.count { chips[i].box.isHidden = true }
 
         let scale = LoomChartLegendLayerPlan.resolvedScale(contentsScale: contentsScale)
         for (i, look) in looks.enumerated() {

@@ -42,13 +42,12 @@ struct LoomCapturedProperties {
             isGradientLayer: layer is CAGradientLayer
         ) else { return nil }
         let shown = presentation ? layer.presentation() ?? layer : layer
-        let supportsCornerCurve: Bool
+        let includeCornerCurve: Bool
         if #available(macOS 10.15, *) {
-            supportsCornerCurve = true
+            includeCornerCurve = true
         } else {
-            supportsCornerCurve = false
+            includeCornerCurve = false
         }
-        let includeCornerCurve = LoomCaptureCanvasLayerSpec.shouldIncludeCornerCurve(supportsCornerCurve: supportsCornerCurve)
         kind = classified
         snapshot = LoomCapturePropertySnapshot(
             kind: classified,
@@ -142,8 +141,7 @@ enum LoomElementCapture {
         pass.colorAttachments[0].texture = texture
         pass.colorAttachments[0].loadAction = .clear
         pass.colorAttachments[0].storeAction = .store
-        let clearRGBA = LoomCaptureCanvasLayerSpec.clearColorRGBA
-        pass.colorAttachments[0].clearColor = MTLClearColorMake(clearRGBA.0, clearRGBA.1, clearRGBA.2, clearRGBA.3)
+        pass.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 0)
         guard let encoder = clear.makeRenderCommandEncoder(descriptor: pass) else { return nil }
         encoder.endEncoding()
         clear.commit()
@@ -173,13 +171,13 @@ enum LoomElementCapture {
         root.anchorPoint = .zero
         root.position = .zero
         root.transform = CATransform3DIdentity
-        root.opacity = LoomCaptureCanvasLayerSpec.rootOpacity
-        root.isHidden = LoomCaptureCanvasLayerSpec.rootIsHidden
+        root.opacity = 1
+        root.isHidden = false
         let holder = LoomShaderSource()
         holder.anchorPoint = .zero
         holder.frame = layout.holder
         holder.bounds.origin = origin
-        holder.isGeometryFlipped = LoomCaptureCanvasLayerSpec.holderIsGeometryFlipped
+        holder.isGeometryFlipped = true
         holder.addSublayer(root)
         canvas.addSublayer(holder)
         return canvas
