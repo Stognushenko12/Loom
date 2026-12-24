@@ -6073,7 +6073,10 @@ public final class LoomRuntime {
             let handled = e.isLazy
                 ? applied == 0 && applyLazyOps(e, node: node, batch: batch, changed: changed, localsChanged: localsChanged)
                 : applied == 0 && applyEagerOps(e, node: node, batch: batch, changed: changed, localsChanged: localsChanged)
-            if handled { return }
+            if handled {
+                refreshRowHeights(e, node: node, changed: changed, localsChanged: localsChanged)
+                return
+            }
             e.displayOrder = nil
             let savedLocal = localPatchLocal
             localPatchLocal = -1
