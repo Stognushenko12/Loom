@@ -26,7 +26,7 @@ extension LoomView {
 extension LoomView {
     func clipMediaContainer(_ container: LoomMediaScrollContainer, scroll: CALayer) {
         guard let containerLayer = container.layer else { return }
-        let space = containerLayer.superlayer == nil ? scroll : containerLayer
+        let space = LoomMediaScrollAttachmentPlan.usesContainerCoordinateSpace(containerHasSuperlayer: containerLayer.superlayer != nil) ? containerLayer : scroll
         container.clip(to: LoomMediaScrollGeometry(above: scroll, upTo: renderer.root.superlayer, parent: { $0.superlayer }, clips: { layer in
             layer.masksToBounds ? layer.convert(layer.bounds, to: space) : nil
         }))
@@ -38,7 +38,7 @@ extension LoomView {
             addSubview(container)
             installMediaScrollOverlay(in: container)
         }
-        if s.mirrorDocument !== container.document { s.mirrorDocument = container.document }
+        if LoomMediaScrollAttachmentPlan.needsMirrorDocumentUpdate(sameDocument: s.mirrorDocument === container.document) { s.mirrorDocument = container.document }
         return container
     }
 
@@ -75,7 +75,7 @@ extension LoomView {
     func installMediaScrollOverlay(in container: LoomMediaScrollContainer? = nil) {
         guard let overlay = mediaScrollOverlay, let container = mediaContainers.overlayHost(opened: container) else { return }
         container.document.overlay = overlay
-        if overlay.superview !== container.document {
+        if LoomMediaScrollAttachmentPlan.needsOverlayAttachment(overlayInDocument: overlay.superview === container.document) {
             container.document.addSubview(overlay)
         }
     }

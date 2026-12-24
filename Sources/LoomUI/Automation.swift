@@ -47,9 +47,7 @@ extension LoomView {
     }
 
     @_spi(LoomTools) @discardableResult public func glassSegmentsPointer(id: String, phase: Int, x: CGFloat, y: CGFloat) -> Int? {
-        var found: Element?
-        runtime.root.forEachDescendant { if found == nil, $0.style.id == id { found = $0 } }
-        guard let l = found?.renderObject as? SegmentsLayer, let native = l.native else { return nil }
+        guard let l = LoomInspectionOutlinePlan.findElement(in: runtime.root, id: id)?.renderObject as? SegmentsLayer, let native = l.native else { return nil }
         let cs = native.layout.controlSize
         let p = AutomationActionPolicy.pointerPoint(x: x, y: y, bounds: l.bounds.size, control: cs)
         switch AutomationActionPolicy.pointerPhase(phase) {
@@ -63,9 +61,7 @@ extension LoomView {
     }
 
     @_spi(LoomTools) @discardableResult public func glassSegmentsSelect(id: String, index: Int, animated: Bool) -> Bool {
-        var found: Element?
-        runtime.root.forEachDescendant { if found == nil, $0.style.id == id { found = $0 } }
-        guard let l = found?.renderObject as? SegmentsLayer, let native = l.native else { return false }
+        guard let l = LoomInspectionOutlinePlan.findElement(in: runtime.root, id: id)?.renderObject as? SegmentsLayer, let native = l.native else { return false }
         native.select(index, animated: animated)
         return true
     }
@@ -92,17 +88,17 @@ extension LoomView {
     }
 
     func drawInspectionOutlines(_ groups: [RenderedInspection.Group]) {
-        let host = content.sublayers?.first { $0.name == "loom.inspect" } ?? CALayer()
-        if host.superlayer == nil {
-            host.name = "loom.inspect"
-            host.zPosition = 2000
+        let host = content.sublayers?.first { $0.name == LoomInspectionOutlinePlan.hostLayerName } ?? CALayer()
+        if LoomInspectionOutlinePlan.shouldInstallHostLayer(hasSuperlayer: host.superlayer != nil) {
+            host.name = LoomInspectionOutlinePlan.hostLayerName
+            host.zPosition = LoomInspectionOutlinePlan.hostZPosition
             content.addSublayer(host)
         }
         LoomLayerTransaction.still {
             host.frame = content.bounds
             RenderedInspection.outline(groups, layers: host.sublayers ?? [], frame: renderedFrame) {
                 let layer = CALayer()
-                layer.borderWidth = 1
+                layer.borderWidth = LoomInspectionOutlinePlan.outlineBorderWidth
                 host.addSublayer(layer)
                 return layer
             }
