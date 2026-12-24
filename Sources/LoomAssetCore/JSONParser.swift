@@ -8,6 +8,7 @@ public enum LoomAssetJSONParser {
         guard data.count <= limits.inputBytes else { throw Failure.malformed }
         var parser = Parser([UInt8](data), maxContainerDepth: limits.depth + (requiresRecord ? 1 : 0),
                             remaining: limits.nodes, uniqueKeys: uniqueKeys)
+        parser.skipByteOrderMark()
         parser.skipWhitespace()
         if requiresRecord {
             guard parser.pos < parser.count, parser.bytes[parser.pos] == 0x7B else { throw Failure.malformed }
@@ -40,6 +41,12 @@ public enum LoomAssetJSONParser {
             self.maxContainerDepth = maxContainerDepth
             self.remaining = remaining
             self.uniqueKeys = uniqueKeys
+        }
+
+        mutating func skipByteOrderMark() {
+            if count >= 3, bytes[0] == 0xEF, bytes[1] == 0xBB, bytes[2] == 0xBF {
+                pos = 3
+            }
         }
 
         @inline(__always)
@@ -110,18 +117,24 @@ public enum LoomAssetJSONParser {
             while true {
                 guard pos < count, bytes[pos] == 0x22 else { throw Failure.malformed }
                 let key = try parseString()
-                if uniqueKeys && dict.index(forKey: key) != nil { throw Failure.malformed }
+                let repeated = dict.index(forKey: key) != nil
+                if uniqueKeys && repeated { throw Failure.malformed }
                 skipWhitespace()
                 guard pos < count, bytes[pos] == 0x3A else { throw Failure.malformed }
                 pos &+= 1
                 skipWhitespace()
-                dict[key] = try parseValue(depth: childDepth, containerDepth: nextContainer)
+                let value = try parseValue(depth: childDepth, containerDepth: nextContainer)
+                if !repeated { dict[key] = value }
                 skipWhitespace()
                 guard pos < count else { throw Failure.malformed }
                 let next = bytes[pos]
                 if next == 0x2C {
                     pos &+= 1
                     skipWhitespace()
+                    if pos < count, bytes[pos] == 0x7D {
+                        pos &+= 1
+                        return .record(dict)
+                    }
                 } else if next == 0x7D {
                     pos &+= 1
                     return .record(dict)
@@ -151,6 +164,10 @@ public enum LoomAssetJSONParser {
                 if next == 0x2C {
                     pos &+= 1
                     skipWhitespace()
+                    if pos < count, bytes[pos] == 0x5D {
+                        pos &+= 1
+                        return .list(list)
+                    }
                 } else if next == 0x5D {
                     pos &+= 1
                     return .list(list)
