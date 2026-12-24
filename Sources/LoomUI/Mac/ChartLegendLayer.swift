@@ -11,10 +11,10 @@ final class ChartLegendLayer: LoomLayer, ChartLegendDisplaying {
         init() {
             box.masksToBounds = true
             sheen.masksToBounds = true
-            sheen.startPoint = CGPoint(x: 0.5, y: 0)
-            sheen.endPoint = CGPoint(x: 0.5, y: 1)
-            sheen.colors = ChartLegendChip.Sheen.stops.map { LoomTheme.rgb(0xFFFFFF, CGFloat($0.alpha)) }
-            sheen.locations = ChartLegendChip.Sheen.stops.map { NSNumber(value: $0.at) }
+            sheen.startPoint = ChartLegendSheenPlan.startPoint
+            sheen.endPoint = ChartLegendSheenPlan.endPoint
+            sheen.colors = ChartLegendSheenPlan.stopAlphas.map { LoomTheme.rgb(0xFFFFFF, $0) }
+            sheen.locations = ChartLegendSheenPlan.stopLocations.map { NSNumber(value: $0) }
             box.addSublayer(sheen)
             box.addSublayer(label)
         }
@@ -75,21 +75,22 @@ final class ChartLegendLayer: LoomLayer, ChartLegendDisplaying {
         let looks = ChartLegendChip.all(for: series, visible: visibleMask, width: bounds.width, glass: options.style.isGlass, dark: palette.isDark,
                                         measureTextWidth: Self.measureTitle)
         chipFrames = looks.map(\.frame)
-        while chips.count < looks.count {
+        for _ in 0..<ChartLegendPoolPlan.chipsToCreate(existing: chips.count, needed: looks.count) {
             let c = ChipLayers()
             addSublayer(c.box)
             chips.append(c)
         }
-        for i in looks.count..<chips.count { chips[i].box.isHidden = true }
+        for i in ChartLegendPoolPlan.hiddenRange(visibleCount: looks.count, totalCount: chips.count) { chips[i].box.isHidden = true }
 
         let scale = LoomChartLegendLayerPlan.resolvedScale(contentsScale: contentsScale)
         for (i, look) in looks.enumerated() {
             let chip = chips[i]
             let color = palette.seriesColor(series[i], index: i, theme: theme)
             func shade(_ ink: ChartLegendChip.Ink) -> CGColor? {
-                switch ink {
-                case let .white(alpha): return LoomTheme.rgb(0xFFFFFF, CGFloat(alpha))
-                case let .series(alpha): return alpha == 1 ? color : color.copy(alpha: CGFloat(alpha))
+                switch ChartLegendPoolPlan.resolvedInk(for: ink) {
+                case let .white(alpha): return LoomTheme.rgb(0xFFFFFF, alpha)
+                case .seriesFull: return color
+                case let .seriesAlpha(alpha): return color.copy(alpha: alpha)
                 }
             }
             chip.box.isHidden = false

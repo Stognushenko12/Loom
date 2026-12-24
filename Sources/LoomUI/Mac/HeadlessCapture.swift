@@ -21,9 +21,9 @@ public enum LoomHeadless {
         window.displayIfNeeded()
         display(root)
         CATransaction.flush()
-        let mirrored = LoomGPUIHost.surface(for: window)?.showsFrames == true ? mirrored(root) : nil
-        if LoomGPUIHost.enabled, mirrored == nil { return nil }
-        if mirrored != nil { record(window, root) }
+        let mirrored = LoomHeadlessCapturePolicy.shouldReadMirror(surfaceShowsFrames: LoomGPUIHost.surface(for: window)?.showsFrames == true) ? mirrored(root) : nil
+        if LoomHeadlessCapturePolicy.shouldAbortForMissingMirror(gpuiEnabled: LoomGPUIHost.enabled, hasMirrored: mirrored != nil) { return nil }
+        if LoomHeadlessCapturePolicy.shouldRecordMirror(hasMirrored: mirrored != nil) { record(window, root) }
         return composed(window, below: mirrored, layers: layers(root, masked: true))
     }
 
@@ -52,7 +52,8 @@ public enum LoomHeadless {
     private static func layers(_ root: CALayer, masked: Bool) -> CGImage? {
         guard #available(macOS 10.14, *) else { return nil }
         let side = pixels(root.bounds.size)
-        guard side.width > 0, side.height > 0, let device, let queue, let copy = LoomLayerCopy(root, presentation: true)?.make() else { return nil }
+        guard LoomHeadlessCapturePolicy.canCaptureLayers(supportsMetal: true, width: side.width, height: side.height),
+              let device, let queue, let copy = LoomLayerCopy(root, presentation: true)?.make() else { return nil }
         guard let texture = LoomElementCapture.clearedTexture(width: side.width, height: side.height, mipmapped: false, device: device, queue: queue) else { return nil }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
