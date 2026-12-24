@@ -102,7 +102,7 @@ enum KOp: UInt8 {
     case binV, binVS, callV, hostV, applyV, concat, mkList, mkRecord
     case jmp, jmpF, jmpFV, jmpT, jmpTV
     case listLoad, listCount, rangeInit, loopTest, loopNext, rangeItem
-    case listReserve, listAppend, listAppendItem, listFinish, sinc, minmax, sumV, extendV, sortList
+    case listReserve, listAppend, listAppendItem, listFinish, sinc, minmax, sumV, sortList
     case sumSlotFieldS, sumSlotFieldV, sortSlotFieldV, filterSlotFieldDistanceS, scanFieldV, scanFieldS
     case slotIndexV, slotElemFieldV, slotElemFieldS, stIndex, stField, astep, lhead, listIndexV, listIndexS
     case elemColS, cltF, cleF, cgtF, cgeF
@@ -202,6 +202,7 @@ struct KTextMemo {
     }
 
     static func same(_ cached: String, _ ascii: Bool, _ text: String) -> Bool {
+        if #available(macOS 26, *), cached.utf8.span.isIdentical(to: text.utf8.span) { return true }
         guard cached.utf8.count == text.utf8.count else { return false }
         return ascii ? cached == text : LoomText.identical(cached, text)
     }
@@ -461,7 +462,6 @@ final class Kernel {
             case .sortList: ok = V(i.d) && L(i.a) && L(i.b) && i.a != i.b
             case .minmax: ok = V(i.d) && O(i.a) && V(i.b) && O(i.e)
             case .sumV: ok = V(i.d) && O(i.a)
-            case .extendV: ok = V(i.d) && O(i.a) && S(i.b)
             case .sumSlotFieldS: ok = S(i.d) && i.a >= 0 && K(i.c) && N(i.e)
             case .sumSlotFieldV, .sortSlotFieldV: ok = V(i.d) && i.a >= 0 && K(i.c) && N(i.e)
             case .filterSlotFieldDistanceS:
@@ -1175,8 +1175,31 @@ final class Kernel {
                 let needle = KArr.operand(f.operands[start + 1], s, v)
                 st += VM.size(collection) + VM.size(needle)
                 guard st <= VM.stepLimit else { return false }
-                v[d] = f.membership.lookup(collection, needle, site: start) ?? VM.contains(collection, needle)
+                if case let .string(text) = collection, case let .string(part) = needle {
+                    v[d] = .bool(LoomText.contains(text, part))
+                } else {
+                    v[d] = f.membership.lookup(collection, needle, site: start) ?? VM.contains(collection, needle)
+                }
                 break
+            }
+            if fn == .substring, n == 2 || n == 3 {
+                let first = KArr.operand(f.operands[start], s, v)
+                let fromVal = KArr.operand(f.operands[start + 1], s, v)
+                let toArg: Value = n == 3 ? KArr.operand(f.operands[start + 2], s, v) : .null
+                st += VM.size(first) + VM.size(fromVal) + (n == 3 ? VM.size(toArg) : 0)
+                guard st <= VM.stepLimit else { return false }
+                v[d] = .string(LoomText.substring(first.text, from: Swift.max(0, fromVal.asInt ?? 0), to: n == 3 ? toArg.asInt : nil))
+                break
+            }
+            if fn == .indexOf, n == 2 {
+                let collection = KArr.operand(f.operands[start], s, v)
+                let needle = KArr.operand(f.operands[start + 1], s, v)
+                if case let .string(text) = collection, case let .string(part) = needle {
+                    st += (text.utf8.count >> 5) + (part.utf8.count >> 5)
+                    guard st <= VM.stepLimit else { return false }
+                    v[d] = part.utf8.count <= VM.stringLimit ? .int(VM.characterIndex(of: part, in: text, from: 0)) : .null
+                    break
+                }
             }
             f.args.removeAll(keepingCapacity: true)
             var j = start
@@ -1348,13 +1371,6 @@ final class Kernel {
                 v[d] = r
                 v[Int(i.b)] = KArr.operand(i.e, s, v)
             }
-        case .extendV:
-            let added = KArr.operand(i.a, s, v)
-            var nodes = s[Int(i.b)].int ?? 0
-            f.args.removeAll(keepingCapacity: true)
-            VM.extend(&v[d], by: added, &nodes, &st)
-            s[Int(i.b)] = .int(nodes)
-            if st > VM.stepLimit { return false }
         case .sumV:
             let x = KArr.operand(i.a, s, v)
             v[d] = VM.binary(.add, v[d], x)
