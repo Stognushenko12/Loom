@@ -126,4 +126,28 @@ final class StickyListOpsTests: XCTestCase {
         view.updateNow()
         XCTAssertEqual(list.stickyRows, [3, 9, 15, 21, 27, 33, 39])
     }
+
+    func testKeyedInsertIntoIndexDependentStickyPredicateRepatchesOnlySuffix() throws {
+        let doc = try LoomCompiler.compile("""
+        state rows = []
+        ScrollView {
+            List {
+                for row, index in rows key row {
+                    Text(str(row)).frame(height: 40).sticky(index % 3 == 0 && row % 2 == 0)
+                }
+            }
+        }.fillHeight()
+        """)
+        let view = LoomView(document: doc, initialState: ["rows": .list((0..<40).map(Value.int))],
+                            frame: NSRect(x: 0, y: 0, width: 360, height: 240), trust: .app)
+        view.updateNow()
+        let list = try XCTUnwrap(view.runtime.lazyForEaches.first)
+
+        let before = view.runtime.stats.evaluations
+        XCTAssertTrue(view.runtime.applyListOps("rows", [.insert(at: 10, record: .int(41))]))
+        view.updateNow()
+
+        XCTAssertEqual(list.stickyRows, [0, 6, 15, 21, 27, 33, 39])
+        XCTAssertLessThan(view.runtime.stats.evaluations - before, 1_000)
+    }
 }

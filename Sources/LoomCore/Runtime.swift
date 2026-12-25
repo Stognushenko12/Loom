@@ -6141,11 +6141,27 @@ public final class LoomRuntime {
 
     private func applyStickyOps(_ e: Element, node: Node, items: [Value], batch: PendingListOpBatch, changed: SlotSet) {
         guard let sections = e.sectionRows else { return }
-        if stickyInputsChanged(e, node: node, changed: changed) || (batch.structural && stickyTemplate(e.node, node).readsIndex) {
-            if batch.structural {
-                refreshSticky(e, node: node, items: items)
-            } else {
-                updateSticky(e, from: 0) { refreshSticky(e, node: node, items: items) }
+        if stickyInputsChanged(e, node: node, changed: changed) {
+            if batch.structural { refreshSticky(e, node: node, items: items) }
+            else { updateSticky(e, from: 0) { refreshSticky(e, node: node, items: items) } }
+            return
+        }
+        if batch.structural && stickyTemplate(e.node, node).readsIndex {
+            var first = Int.max
+            for op in batch.ops {
+                switch op {
+                case let .insert(index, _):
+                    first = min(first, index)
+                case let .remove(index):
+                    first = min(first, index)
+                case let .move(from, to, _):
+                    first = min(first, from, to)
+                default:
+                    break
+                }
+            }
+            if first != Int.max {
+                patchStickyIndexRange(e, node: node, items: items, oldCount: batch.oldCount, start: first)
             }
             return
         }
@@ -6219,6 +6235,14 @@ public final class LoomRuntime {
         }
         for i in 0..<p where !aligned(previous[i], items[i]) { repatch(i) }
         for i in oldEnd..<previous.count where !aligned(previous[i], items[i + delta]) { repatch(i + delta) }
+        setStickyRows(rows, on: e)
+    }
+
+    private func patchStickyIndexRange(_ e: Element, node: Node, items: [Value], oldCount: Int, start: Int) {
+        guard let sections = e.sectionRows else { return }
+        let p = max(0, min(start, oldCount))
+        var rows = StickyRows(sticky: e.stickyRows ?? [], sections: sections, fixed: e.fixedStickyRows)
+        rows.replace(p..<oldCount, with: stickyRows(e, node: node, items: items, range: p..<items.count), newEnd: items.count)
         setStickyRows(rows, on: e)
     }
 
@@ -6313,9 +6337,12 @@ public final class LoomRuntime {
         }
         if e.stickyRows != nil || e.sectionRows != nil {
             let aligned: (Value, Value) -> Bool = { LazyEdit.same($0, $1) || $0 == $1 }
-            if !refreshing && !localsChanged && !stickyInputsChanged(e, node: node, changed: changed)
-                && (delta == 0 || !stickyTemplate(e.node, node).readsIndex) {
-                patchSticky(e, node: node, items: items, previous: previous, start: p, oldEnd: oldEnd, newEnd: newEnd, aligned: aligned)
+            if !refreshing && !localsChanged && !stickyInputsChanged(e, node: node, changed: changed) {
+                if delta != 0 && stickyTemplate(e.node, node).readsIndex {
+                    patchStickyIndexRange(e, node: node, items: items, oldCount: previous.count, start: p)
+                } else {
+                    patchSticky(e, node: node, items: items, previous: previous, start: p, oldEnd: oldEnd, newEnd: newEnd, aligned: aligned)
+                }
             } else {
                 refreshSticky(e, node: node, items: items)
             }
