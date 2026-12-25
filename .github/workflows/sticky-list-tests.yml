@@ -1,6 +1,7 @@
 name: Sticky list tests
 
 on:
+  workflow_dispatch:
   push:
     branches:
       - sticky-index-range
